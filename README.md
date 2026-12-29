@@ -32,3 +32,7 @@
    npm test
    npm run dev
    ```
+
+## 致谢
+
+本项目参考并借鉴了开源项目 [`L1M80/porta`](https://github.com/L1M80/porta)（MIT License）的设计与实现，特此向作者 l1m80 以及该项目的所有贡献者致以诚挚的感谢。

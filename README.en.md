@@ -32,3 +32,7 @@ A pure-LAN mobile remote-control extension built for the **Antigravity desktop a
    npm test
    npm run dev
    ```
+
+## Acknowledgements
+
+This project references and builds upon the open-source project [`L1M80/porta`](https://github.com/L1M80/porta) (MIT License). We sincerely thank its author l1m80 and all contributors to the project.
