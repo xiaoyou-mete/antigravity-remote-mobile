@@ -1,0 +1,507 @@
+/**
+ * Language Server conversation, workspace, quota, and paginated step queries.
+ *
+ * Bridges official `ConversationService/ListConversations` when available for
+ * Desktop-identical conversation filtering & titles, and falls back to filtered
+ * `GetAllCascadeTrajectories` + disk `.pb` warm-up.
+ */
+import {
+  conversationDirsForAppDataDirs,
+  extractConversationWorkspaces,
+  getMetadata,
+  getPrimaryWorkspaceUri,
+  getProjectNameMap,
+  scanDiskConversations,
+  withNormalizedConversationWorkspaces,
+} from './metadata.mjs';
+import { RPCError, MAX_SKIP, isRecoverableStepError, oversizedStepOffset, placeholderStep } from './rpc.mjs';
+import { findNextValidOffset, normalizeWorkspaceId, servesAllProjects, uriToWorkspaceId } from './routing.mjs';
+
+export const MAX_STEPS_LIMIT = 500;
+export const MAX_TOTAL_CONVERSATIONS = 100;
+export const RUNNING_STATUS = 'CASCADE_RUN_STATUS_RUNNING';
+
+function parseConversationTime(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Detect trajectories that Antigravity Desktop App hides from the sidebar:
+ * agent-started subagent child conversations, archived conversations, and
+ * idle internal trajectories that never received a title/summary.
+ */
+export function isHiddenTrajectorySummary(id, summary) {
+  if (!summary || typeof summary !== 'object') return true;
+  const tm = summary.trajectoryMetadata && typeof summary.trajectoryMetadata === 'object' ? summary.trajectoryMetadata : {};
+  if (
+    summary.isSubagent === true ||
+    tm.isSubagent === true ||
+    summary.archived === true ||
+    tm.archived === true ||
+    Boolean(summary.parentConversationId) ||
+    Boolean(summary.parentCascadeId) ||
+    Boolean(summary.parentTrajectoryId) ||
+    Boolean(tm.parentConversationId) ||
+    Boolean(tm.parentCascadeId) ||
+    Boolean(tm.parentTrajectoryId)
+  ) {
+    return true;
+  }
+  const rootId = summary.rootConversationId || tm.rootConversationId || '';
+  if (rootId && rootId !== id) return true;
+
+  const title = typeof summary.summary === 'string' ? summary.summary.trim() : '';
+  const running = summary.status === RUNNING_STATUS;
+  if (!title && !running) return true;
+  return false;
+}
+
+export function createConversationHandlers({ router, bridge, homeDir, logger, signals, messageTracker }) {
+  const warmedAt = new Map();
+  const WARM_TTL_MS = 60_000;
+  const instances = async () => router.discovery.getInstances(false);
+
+  /**
+   * Touch disk-only conversations on every LS so they get loaded from their
+   * `.pb` file via a cheap out-of-range `GetCascadeTrajectorySteps` call.
+   */
+  function warmUpDiskConversations(ids, lsInstances) {
+    const now = Date.now();
+    const pending = ids.filter((id) => {
+      const t = warmedAt.get(id);
+      return !t || now - t > WARM_TTL_MS;
+    });
+    if (pending.length === 0) return;
+    for (const id of pending) warmedAt.set(id, now);
+
+    const CONCURRENCY = 10;
+    void (async () => {
+      let failed = 0;
+      for (let i = 0; i < pending.length; i += CONCURRENCY) {
+        await Promise.allSettled(
+          pending.slice(i, i + CONCURRENCY).map(async (cascadeId) => {
+            for (const inst of lsInstances) {
+              try {
+                await router.rpc.call('GetCascadeTrajectorySteps', { cascadeId, stepOffset: 999999 }, inst);
+                return;
+              } catch {
+                // Try the next LS instance
+              }
+            }
+            failed++;
+          })
+        );
+      }
+      if (failed > 0) logger.warn?.(`[ls-api] warm-up: ${failed} conversation(s) could not be loaded`);
+    })();
+  }
+
+  async function listConversations() {
+    const csPromise = bridge?.hasConversationServiceConfig?.()
+      ? bridge.callConversationService('ListConversations', {
+          pageSize: MAX_TOTAL_CONVERSATIONS,
+          includeArchived: false,
+        })
+      : Promise.resolve({ ok: false });
+
+    const [projectNameMap, lsInstances, csRes] = await Promise.all([
+      getProjectNameMap(homeDir),
+      instances(),
+      csPromise,
+    ]);
+    const merged = {};
+    const knownWsIds = new Set(
+      lsInstances.map((i) => i.workspaceId).filter(Boolean).map((id) => normalizeWorkspaceId(id))
+    );
+
+    await Promise.allSettled(
+      lsInstances.map(async (inst) => {
+        try {
+          const data = await router.rpc.call('GetAllCascadeTrajectories', {}, inst);
+          for (const [id, rawSummary] of Object.entries(data.trajectorySummaries ?? {})) {
+            const summary = withNormalizedConversationWorkspaces(rawSummary);
+            const projectId = summary.trajectoryMetadata?.projectId;
+            const projectName = projectId ? projectNameMap.get(projectId) : undefined;
+            if (projectName) summary.projectName = projectName;
+
+            const wsUri = getPrimaryWorkspaceUri(summary);
+            if (wsUri) router.conversationAffinity.set(id, uriToWorkspaceId(wsUri));
+
+            if (!servesAllProjects(inst) && wsUri && !knownWsIds.has(normalizeWorkspaceId(uriToWorkspaceId(wsUri)))) {
+              continue;
+            }
+
+            const existing = merged[id];
+            if (!existing || (summary.stepCount ?? 0) > (existing.stepCount ?? -1)) merged[id] = summary;
+          }
+        } catch {
+          // Skip unreachable instances
+        }
+      })
+    );
+
+    // Preferred path (exact Desktop App parity): official ConversationService/ListConversations
+    if (csRes?.ok && Array.isArray(csRes.data?.conversations)) {
+      const finalMerged = {};
+      const diskOnlyIds = [];
+      for (const conv of csRes.data.conversations.slice(0, MAX_TOTAL_CONVERSATIONS)) {
+        const id = conv?.id;
+        if (!id) continue;
+        const md = conv.metadata || {};
+        const ann = conv.annotations || {};
+        const st = conv.state || {};
+        if (ann.archived || md.parentConversationId || (md.rootConversationId && md.rootConversationId !== id)) {
+          continue;
+        }
+        const existing = merged[id];
+        const title = (ann.title && ann.title.trim()) || existing?.summary || (st.summary && st.summary.trim()) || '';
+        const projectName =
+          existing?.projectName || (md.projectId ? projectNameMap.get(md.projectId) : undefined);
+
+        if (existing) {
+          finalMerged[id] = {
+            ...existing,
+            summary: title,
+            ...(projectName ? { projectName } : {}),
+            ...(st.updateTime && !existing.lastModifiedTime ? { lastModifiedTime: st.updateTime } : {}),
+            pinned: Boolean(ann.pinned),
+            starred: Boolean(ann.starred),
+          };
+        } else {
+          let workspaces = [];
+          const wsId = router.conversationAffinity.get(id);
+          if (wsId?.startsWith('file_')) {
+            workspaces = [{ workspaceFolderAbsoluteUri: wsId.replace(/^file_/, 'file:///').replace(/_/g, '/') }];
+          }
+          finalMerged[id] = {
+            summary: title,
+            stepCount: 0,
+            status: st.runState === 'RUN_STATE_RUNNING' ? RUNNING_STATUS : 'CASCADE_RUN_STATUS_UNLOADED',
+            lastModifiedTime: st.updateTime || md.createTime || '',
+            createdTime: md.createTime || '',
+            trajectoryId: '',
+            workspaces,
+            ...(projectName ? { projectName } : {}),
+            pinned: Boolean(ann.pinned),
+            starred: Boolean(ann.starred),
+            _diskOnly: true,
+          };
+          diskOnlyIds.push(id);
+        }
+      }
+      if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+      return { trajectorySummaries: finalMerged };
+    }
+
+    // Fallback path when ConversationService is unavailable
+    const dirs = conversationDirsForAppDataDirs(lsInstances.map((inst) => inst.appDataDir), homeDir);
+    const diskIds = dirs.length > 0 ? await scanDiskConversations(dirs, homeDir) : [];
+
+    const candidates = Object.entries(merged)
+      .filter(([id, summary]) => !isHiddenTrajectorySummary(id, summary))
+      .map(([id, summary]) => ({
+        id,
+        modifiedAt: parseConversationTime(summary.lastModifiedTime),
+        summary,
+      }));
+    for (const diskId of diskIds) {
+      if (merged[diskId.id]) continue;
+      let workspaces = [];
+      const wsId = router.conversationAffinity.get(diskId.id);
+      if (wsId?.startsWith('file_')) {
+        workspaces = [{ workspaceFolderAbsoluteUri: wsId.replace(/^file_/, 'file:///').replace(/_/g, '/') }];
+      }
+      candidates.push({
+        id: diskId.id,
+        modifiedAt: parseConversationTime(diskId.mtime),
+        summary: {
+          summary: `${diskId.id.slice(0, 8)}…`,
+          stepCount: 0,
+          status: 'CASCADE_RUN_STATUS_UNLOADED',
+          lastModifiedTime: diskId.mtime,
+          createdTime: diskId.mtime,
+          trajectoryId: '',
+          workspaces,
+          _diskOnly: true,
+        },
+      });
+    }
+    candidates.sort((a, b) => b.modifiedAt - a.modifiedAt || a.id.localeCompare(b.id));
+
+    const finalMerged = {};
+    const diskOnlyIds = [];
+    for (const candidate of candidates.slice(0, MAX_TOTAL_CONVERSATIONS)) {
+      finalMerged[candidate.id] = candidate.summary;
+      if (candidate.summary._diskOnly) diskOnlyIds.push(candidate.id);
+    }
+    if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+
+    return { trajectorySummaries: finalMerged };
+  }
+
+  /**
+   * Per-account quota buckets (5-hour and weekly windows) for every model group
+   * via `RetrieveUserQuotaSummary`.
+   */
+  async function getQuotaSummary() {
+    const result = await router.rpcAny('RetrieveUserQuotaSummary');
+    const response = result?.response ?? result ?? {};
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const str = (v) => (typeof v === 'string' ? v : '');
+
+    const groups = (Array.isArray(response.groups) ? response.groups : []).map((g) => ({
+      displayName: str(g?.displayName),
+      description: str(g?.description),
+      buckets: (Array.isArray(g?.buckets) ? g.buckets : []).map((b) => ({
+        bucketId: str(b?.bucketId),
+        displayName: str(b?.displayName),
+        description: str(b?.description),
+        window: str(b?.window),
+        remainingFraction: num(b?.remainingFraction),
+        resetTime: str(b?.resetTime),
+        disabled: b?.disabled === true,
+      })),
+    }));
+
+    return {
+      groups,
+      description: str(response.description),
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async function listWorkspaces() {
+    const lsInstances = await instances();
+    const workspaceMap = new Map();
+    let homeDirPath = '';
+    let homeDirUri = '';
+
+    await Promise.allSettled(
+      lsInstances.map(async (inst) => {
+        try {
+          const data = await router.rpc.call('GetWorkspaceInfos', {}, inst);
+          if (data.homeDirPath) homeDirPath = data.homeDirPath;
+          if (data.homeDirUri) homeDirUri = data.homeDirUri;
+          for (const info of data.workspaceInfos ?? []) workspaceMap.set(info.workspaceUri, info);
+        } catch {
+          // Skip unreachable instances
+        }
+      })
+    );
+
+    await Promise.allSettled(
+      lsInstances.map(async (inst) => {
+        try {
+          const data = await router.rpc.call('GetAllCascadeTrajectories', {}, inst);
+          for (const summary of Object.values(data.trajectorySummaries ?? {})) {
+            for (const workspace of extractConversationWorkspaces(summary)) {
+              const workspaceUri = workspace.workspaceFolderAbsoluteUri;
+              if (!workspaceUri || workspaceMap.has(workspaceUri)) continue;
+              workspaceMap.set(workspaceUri, {
+                workspaceUri,
+                ...(workspace.gitRootAbsoluteUri ? { gitRootUri: workspace.gitRootAbsoluteUri } : {}),
+              });
+            }
+          }
+        } catch {
+          // Summaries unavailable
+        }
+      })
+    );
+
+    return { homeDirPath, homeDirUri, workspaceInfos: [...workspaceMap.values()] };
+  }
+
+  async function createConversation(body) {
+    const safeBody = body && typeof body === 'object' ? body : {};
+    const { noProject, ...rpcBody } = safeBody;
+    const explicitNoProject = noProject === true;
+    const metadata = getMetadata(Boolean(rpcBody.fileAccessGranted));
+    const workspaceUris = explicitNoProject
+      ? []
+      : Array.isArray(rpcBody.workspaceUris)
+        ? rpcBody.workspaceUris.filter((uri) => typeof uri === 'string' && uri.length > 0)
+        : [];
+    let workspaceUri = explicitNoProject
+      ? undefined
+      : typeof rpcBody.workspaceFolderAbsoluteUri === 'string'
+        ? rpcBody.workspaceFolderAbsoluteUri
+        : workspaceUris[0];
+    const lsInstances = await instances();
+
+    if (lsInstances.length === 0) {
+      throw new RPCError('No running Language Server found.', 'unavailable');
+    }
+
+    let targetInstance;
+    if (explicitNoProject) {
+      targetInstance = lsInstances.find(servesAllProjects) ?? lsInstances[0];
+    } else if (workspaceUri) {
+      const wsId = normalizeWorkspaceId(uriToWorkspaceId(workspaceUri));
+      targetInstance =
+        lsInstances.find((i) => i.workspaceId && normalizeWorkspaceId(i.workspaceId) === wsId) ?? undefined;
+      const hubs = lsInstances.filter(servesAllProjects);
+      targetInstance ??= hubs.length === 1 ? hubs[0] : undefined;
+      if (!targetInstance) {
+        throw new RPCError(
+          'No Language Server found for this workspace. Open the project in Antigravity first.',
+          'unavailable'
+        );
+      }
+    } else {
+      targetInstance = lsInstances[0];
+      const urisById = new Map();
+      await Promise.allSettled(
+        lsInstances.map(async (inst) => {
+          try {
+            const data = await router.rpc.call('GetWorkspaceInfos', {}, inst);
+            for (const info of data.workspaceInfos ?? []) {
+              if (info.workspaceUri) {
+                urisById.set(normalizeWorkspaceId(uriToWorkspaceId(info.workspaceUri)), info.workspaceUri);
+              }
+            }
+          } catch {
+            // Fall back to conversation summaries below
+          }
+        })
+      );
+      if (urisById.size !== 1) {
+        await Promise.allSettled(
+          lsInstances.map(async (inst) => {
+            try {
+              const data = await router.rpc.call('GetAllCascadeTrajectories', {}, inst);
+              for (const summary of Object.values(data.trajectorySummaries ?? {})) {
+                for (const workspace of extractConversationWorkspaces(summary)) {
+                  urisById.set(
+                    normalizeWorkspaceId(uriToWorkspaceId(workspace.workspaceFolderAbsoluteUri)),
+                    workspace.workspaceFolderAbsoluteUri
+                  );
+                }
+              }
+            } catch {
+              // Keep whatever GetWorkspaceInfos found
+            }
+          })
+        );
+      }
+      workspaceUri = urisById.size === 1 ? [...urisById.values()][0] : undefined;
+    }
+
+    const startWorkspaceUris = workspaceUris.length > 0 ? workspaceUris : workspaceUri ? [workspaceUri] : [];
+    const startPayload = {
+      ...rpcBody,
+      metadata,
+      source: typeof rpcBody.source === 'string' ? rpcBody.source : 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+    };
+    if (explicitNoProject) {
+      delete startPayload.workspaceFolderAbsoluteUri;
+      delete startPayload.workspaceUris;
+    } else {
+      if (workspaceUri) startPayload.workspaceFolderAbsoluteUri = workspaceUri;
+      if (startWorkspaceUris.length > 0) startPayload.workspaceUris = startWorkspaceUris;
+    }
+    const data = await router.rpc.call('StartCascade', startPayload, targetInstance);
+
+    const newId = data?.cascadeId;
+    if (newId) {
+      if (explicitNoProject) {
+        router.conversationInstanceAffinity.set(newId, targetInstance);
+      } else {
+        if (workspaceUri) router.conversationAffinity.set(newId, uriToWorkspaceId(workspaceUri));
+        else if (targetInstance.workspaceId) router.conversationAffinity.set(newId, targetInstance.workspaceId);
+        if (servesAllProjects(targetInstance)) router.conversationInstanceAffinity.set(newId, targetInstance);
+      }
+      signals.emit('activate', newId);
+    }
+    return { status: 201, data };
+  }
+
+  /** Read a page of steps, skipping steps the LS cannot serialize. */
+  async function readSteps(cascadeId, query) {
+    const offset = parseInt(query.get('offset') ?? '0', 10) || 0;
+    const limitParam = query.get('limit');
+    let limit = limitParam ? parseInt(limitParam, 10) : undefined;
+    if (limitParam && (Number.isNaN(limit) || limit <= 0)) limit = 100;
+    if (limit !== undefined) limit = Math.min(limit, MAX_STEPS_LIMIT);
+
+    let resolvedOffset = offset;
+    let stepCount;
+    let pinnedInstance;
+    const steps = [];
+
+    if (query.get('tail')) {
+      const sc = await router.getStepCount(cascadeId, undefined, true);
+      pinnedInstance = sc.instance;
+      if (sc.count > 0) {
+        stepCount = sc.count;
+        const tailSize = Math.min(parseInt(query.get('tail'), 10) || 100, MAX_STEPS_LIMIT);
+        resolvedOffset = Math.max(0, stepCount - tailSize);
+      }
+    }
+
+    let currentOffset = resolvedOffset;
+    const targetCount = Math.min(limit ?? (stepCount ? stepCount - resolvedOffset : 100), MAX_STEPS_LIMIT);
+    let consecutiveSkips = 0;
+
+    const pushPlaceholders = (count, reason) => {
+      const placeholderCount = Math.max(0, Math.min(count, targetCount - steps.length, MAX_SKIP - consecutiveSkips));
+      for (let s = 0; s < placeholderCount; s++) steps.push(placeholderStep(reason));
+    };
+
+    while (steps.length < targetCount) {
+      try {
+        const data = await router.rpcForConversation(
+          'GetCascadeTrajectorySteps',
+          cascadeId,
+          { cascadeId, stepOffset: currentOffset },
+          pinnedInstance,
+          true
+        );
+        const chunk = data.steps ?? [];
+        if (chunk.length === 0) break;
+        steps.push(...chunk);
+        currentOffset += chunk.length;
+        consecutiveSkips = 0;
+      } catch (fetchErr) {
+        const badOffset = oversizedStepOffset(fetchErr);
+        if (badOffset >= 0) {
+          const skipCount = badOffset - currentOffset + 1;
+          pushPlaceholders(skipCount, 'Language Server: step exceeds 4MB protobuf limit');
+          currentOffset = badOffset + 1;
+          consecutiveSkips += skipCount;
+        } else if (isRecoverableStepError(fetchErr)) {
+          if (stepCount === undefined) {
+            const sc = await router.getStepCount(cascadeId, undefined, true);
+            stepCount = sc.count;
+            pinnedInstance ??= sc.instance;
+          }
+          const nextValid = await findNextValidOffset(router, cascadeId, currentOffset + 1, stepCount, pinnedInstance);
+          const skipCount = nextValid - currentOffset;
+          pushPlaceholders(skipCount, 'Language Server: invalid UTF-8 in step data');
+          currentOffset = nextValid;
+          consecutiveSkips += skipCount;
+        } else {
+          throw fetchErr;
+        }
+        if (consecutiveSkips >= MAX_SKIP) break;
+      }
+    }
+
+    return {
+      steps: messageTracker.annotateSteps(cascadeId, resolvedOffset, steps.slice(0, targetCount)),
+      offset: resolvedOffset,
+      ...(stepCount !== undefined ? { stepCount } : {}),
+    };
+  }
+
+  return {
+    listConversations,
+    getQuotaSummary,
+    listWorkspaces,
+    createConversation,
+    readSteps,
+  };
+}

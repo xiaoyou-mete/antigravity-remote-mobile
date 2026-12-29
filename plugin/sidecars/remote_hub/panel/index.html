@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LAN Remote</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/panel.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="title">LAN Remote</h1>
+          <p class="subtitle" id="status-sub">正在启动局域网服务…</p>
+        </div>
+      </div>
+      <label class="switch" title="开启或暂停局域网监听">
+        <input type="checkbox" id="toggle-enabled">
+        <span class="switch-track"></span>
+      </label>
+    </header>
+
+    <div id="alert-box" class="alert hidden" role="status"></div>
+
+    <!-- Pairing QR Card -->
+    <section class="card qr-card" id="qr-section">
+      <div class="qr-header">
+        <span class="section-label">手机扫码直连</span>
+        <span class="ttl-pill" id="qr-ttl">120s</span>
+      </div>
+      <div class="qr-frame" id="qr-box" aria-label="局域网扫码配对二维码"></div>
+      <div class="pin-row">
+        <span class="pin-label">一次性配对码</span>
+        <code class="pin-code" id="pin-code">------</code>
+      </div>
+      <div class="url-row">
+        <code class="lan-url" id="lan-url">http://...</code>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn primary" id="btn-rotate">刷新二维码</button>
+        <button type="button" class="btn" id="btn-copy">复制地址</button>
+      </div>
+      <p class="hint">扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。</p>
+    </section>
+
+    <!-- Mode Switcher Card -->
+    <section class="card mode-card">
+      <div class="row-between" style="margin-bottom:8px">
+        <span class="section-label">运行模式</span>
+        <span class="badge" id="mode-badge">内置官方</span>
+      </div>
+      <div class="segmented" role="tablist" aria-label="运行模式">
+        <button type="button" class="seg-btn" data-mode="porta_ui" id="mode-btn-porta_ui">实时直连（推荐）</button>
+        <button type="button" class="seg-btn active" data-mode="builtin" id="mode-btn-builtin">内置官方只读</button>
+      </div>
+      <p class="desc" id="mode-desc" style="margin-top:8px">
+        使用官方 ConversationService 与本地只读日志同步，无需额外服务。
+      </p>
+    </section>
+
+    <!-- Desktop Bridge Card (builtin mode) -->
+    <section class="card" id="card-bridge">
+      <div class="row-between">
+        <div>
+          <div class="section-label">桌面会话桥接</div>
+          <div class="desc" id="bridge-desc">检测中…</div>
+        </div>
+        <span class="badge" id="bridge-badge">待连接</span>
+      </div>
+      <div class="divider"></div>
+      <label class="toggle-row">
+        <div>
+          <div class="row-title">允许手机向当前桌面会话续发消息</div>
+          <div class="desc">通过官方 Sidecar 面板桥接，保持本面板打开即可直接续聊</div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="toggle-desktop-send">
+          <span class="switch-track"></span>
+        </span>
+      </label>
+    </section>
+
+    <!-- Language Server Card (real-time mode) -->
+    <section class="card hidden" id="card-ls">
+      <div class="row-between">
+        <div>
+          <div class="section-label">Antigravity Language Server</div>
+          <div class="desc" id="ls-desc">未检测 Language Server 状态</div>
+        </div>
+        <span class="badge" id="ls-badge">待检测</span>
+      </div>
+      <div class="divider"></div>
+      <div class="row-between">
+        <div class="desc">插件内置直连桌面 App 的 Language Server，无需启动任何外部服务。</div>
+        <button type="button" class="btn sm" id="btn-probe-ls">测试连通</button>
+      </div>
+    </section>
+
+    <!-- Paired Devices Card -->
+    <section class="card">
+      <div class="row-between">
+        <span class="section-label">已配对设备 <span class="count" id="device-count">0</span></span>
+        <button type="button" class="link-btn danger hidden" id="btn-revoke-all">全部吊销</button>
+      </div>
+      <div id="device-list" class="device-list">
+        <div class="empty">暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。</div>
+      </div>
+    </section>
+
+    <!-- Network & Diagnostics -->
+    <details class="card accordion">
+      <summary class="accordion-head">
+        <span class="section-label">网络设置与诊断</span>
+        <span class="chevron" aria-hidden="true">▾</span>
+      </summary>
+      <div class="accordion-body">
+        <div class="field">
+          <label for="select-ip">局域网网卡 IP</label>
+          <select id="select-ip"></select>
+        </div>
+        <div class="field inline-field">
+          <label for="input-port">监听端口</label>
+          <div class="port-group">
+            <input id="input-port" type="number" min="1024" max="65535" step="1">
+            <button type="button" class="btn sm" id="btn-apply-port">应用</button>
+          </div>
+        </div>
+        <label class="toggle-row compact">
+          <span>仅放行私有局域网 IP（安全推荐）</span>
+          <span class="switch">
+            <input type="checkbox" id="toggle-strict-lan">
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <div class="diag-grid" id="diag-grid"></div>
+      </div>
+    </details>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/panel.js"></script>
+</body>
+</html>

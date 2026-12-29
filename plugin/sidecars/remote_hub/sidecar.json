@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "LAN Remote",
+  "description": "Zero-relay LAN mobile web remote control for Antigravity Desktop App with QR pairing and live transcript WebSocket streaming.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "LAN Remote",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "LAN Remote"
+      }
+    ]
+  }
+}

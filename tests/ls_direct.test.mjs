@@ -1,0 +1,633 @@
+/**
+ * Real-time direct Language Server mode (`porta_ui`) end-to-end integration test:
+ * QR pairing, modular CSS/JS asset serving, Connect RPC proxy, dual-pool quota,
+ * Orchestrator planner+executor, 4MB step recovery, approvals, and WS streaming.
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createRemoteHub } from '../plugin/sidecars/remote_hub/main.mjs';
+import { test } from './helpers.mjs';
+
+export async function runLsDirectTests() {
+  await test('Real-time direct mode: mobile UI drives a mock Language Server over Connect RPC with approvals, step recovery & WS streaming behind QR auth', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'aglr-ls-data-'));
+    const appData = mkdtempSync(join(tmpdir(), 'aglr-ls-brain-'));
+    const newCascadeId = '33333333-0000-0000-0000-000000000000';
+    const cascadeId = '22222222-3333-4444-5555-666666666666';
+    const ls = {
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      steps: [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '你好' }] } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { modifiedResponse: '收到', thinking: 'Planning...' } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { modifiedResponse: '继续' } },
+        { type: 'CORTEX_STEP_TYPE_CODE_ACTION', codeAction: { description: '编辑 a.ts' } },
+        { type: 'CORTEX_STEP_TYPE_VIEW_FILE', viewFile: { absolutePathUri: 'file:///tmp/demo-app/a.ts' } },
+      ],
+    };
+    const calls = [];
+    const mockSockets = new Set();
+
+    const mockLanguageServer = createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const method = req.url.split('/').pop();
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf-8')) : {};
+        calls.push({ path: req.url, method, body, csrf: req.headers['x-codeium-csrf-token'] });
+        const reply = (status, data) => {
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(data));
+        };
+        if (!req.url.startsWith('/exa.language_server_pb.LanguageServerService/')) {
+          return reply(404, { code: 'not_found', message: 'not found' });
+        }
+        switch (method) {
+          case 'GetWorkspaceInfos':
+            return reply(200, {
+              workspaceInfos: [{ workspaceUri: 'file:///tmp/demo-app' }],
+              homeDirPath: '/Users/demo',
+              homeDirUri: 'file:///Users/demo',
+            });
+          case 'GetCascadeModelConfigData':
+            return reply(200, {
+              clientModelConfigs: [{ label: 'Neon High', modelOrAlias: { model: 'gemini-4-neon-high' } }],
+            });
+          case 'RetrieveUserQuotaSummary':
+            return reply(200, {
+              response: {
+                groups: [
+                  {
+                    displayName: 'Gemini Models',
+                    buckets: [
+                      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.4, resetTime: '2027-01-04T09:00:00Z' },
+                      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.5, resetTime: '2026-12-28T15:55:41Z' },
+                    ],
+                  },
+                  {
+                    displayName: 'Claude and GPT models',
+                    buckets: [
+                      { bucketId: 'claude-weekly', window: 'weekly', remainingFraction: 0, resetTime: '2027-01-04T09:00:00Z' },
+                      { bucketId: 'claude-5h', window: '5h', remainingFraction: 0, disabled: true, resetTime: '' },
+                    ],
+                  },
+                ],
+              },
+            });
+          case 'GetAllCascadeTrajectories':
+            return reply(200, {
+              trajectorySummaries: {
+                [cascadeId]: {
+                  summary: 'Mock Session',
+                  stepCount: ls.steps.length,
+                  lastModifiedTime: '2026-12-28T09:00:00Z',
+                  trajectoryId: 'traj-1',
+                  status: ls.status,
+                  workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/demo-app' }],
+                },
+                'subagent-unnamed-1': {
+                  summary: '',
+                  stepCount: 6,
+                  lastModifiedTime: '2026-12-28T08:59:00Z',
+                  trajectoryId: 'traj-sub-1',
+                  status: 'CASCADE_RUN_STATUS_IDLE',
+                  workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/demo-app' }],
+                },
+                'subagent-child-2': {
+                  summary: 'Subagent Child With Title',
+                  stepCount: 8,
+                  lastModifiedTime: '2026-12-28T08:58:00Z',
+                  trajectoryId: 'traj-sub-2',
+                  status: 'CASCADE_RUN_STATUS_IDLE',
+                  trajectoryMetadata: { parentConversationId: cascadeId, rootConversationId: cascadeId },
+                },
+              },
+            });
+          case 'GetCascadeTrajectory':
+            return reply(200, { cascadeId, status: ls.status, numTotalSteps: ls.steps.length });
+          case 'GetCascadeTrajectorySteps':
+            if (body.stepOffset === 2) {
+              return reply(400, { code: 'internal', message: 'step at offset 2 larger than 4194304 byte limit' });
+            }
+            return reply(200, { steps: ls.steps.slice(body.stepOffset) });
+          case 'StartCascade':
+            return reply(200, { cascadeId: newCascadeId });
+          case 'SendUserCascadeMessage':
+            ls.steps.push({
+              type: 'CORTEX_STEP_TYPE_USER_INPUT',
+              userInput: {
+                items: body.items,
+                ...(Array.isArray(body.media) ? { media: body.media } : {}),
+              },
+            });
+            return reply(200, { metadata: {} });
+          case 'CancelCascadeInvocation':
+            ls.status = 'CASCADE_RUN_STATUS_IDLE';
+            return reply(200, {});
+          case 'DeleteCascadeTrajectory':
+            return reply(200, {});
+          case 'HandleCascadeUserInteraction':
+            return reply(200, {});
+          case 'ForkConversation':
+            return reply(200, {
+              newCascadeId: '44444444-0000-0000-0000-000000000000',
+              newWorkspaceUri: 'file:///tmp/demo-app',
+              forkedAtStepIndex: body.forkAtStepIndex,
+            });
+          case 'RecordInteractiveCascadeFeedback':
+            return reply(200, {});
+          case 'RecordChatFeedback':
+            return reply(200, {});
+          case 'GetRevertPreview':
+            return reply(200, {
+              codeEditPreviews: [{ fileUri: 'file:///tmp/demo-app/a.ts', actionType: 'CODE_REVERT_ACTION_TYPE_MODIFY' }],
+            });
+          case 'RevertToCascadeStep':
+            ls.steps = ls.steps.slice(0, Number(body.stepIndex) + 1);
+            return reply(200, { metadata: { revertedUris: ['file:///tmp/demo-app/a.ts'] } });
+          default:
+            return reply(404, { code: 'not_found', message: `unknown method ${method}` });
+        }
+      });
+    });
+    mockLanguageServer.on('connection', (s) => {
+      mockSockets.add(s);
+      s.on('close', () => mockSockets.delete(s));
+    });
+
+    await new Promise((r) => mockLanguageServer.listen(0, '127.0.0.1', r));
+    const lsPort = mockLanguageServer.address().port;
+
+    const hub = createRemoteHub({
+      dataDir,
+      appDataDir: appData,
+      lsAddress: `127.0.0.1:${lsPort}`,
+      csrfToken: 'ls-csrf',
+      lsOptions: { daemonDirs: [], processScan: false },
+      listenHost: '127.0.0.1',
+      portOverride: 0,
+    });
+
+    try {
+      const started = await hub.startLanServer();
+      assert.equal(started.ok, true);
+      const base = `http://127.0.0.1:${started.port}`;
+
+      const st = await hub.applySettings({ mode: 'porta_ui' });
+      assert.equal(st.settings.mode, 'porta_ui');
+      assert.equal(st.settings.upstreamUrl, undefined);
+      assert.equal(st.ls.ok, true);
+      assert.equal(st.ls.count, 1);
+      assert.equal(st.ls.instances[0].source, 'env');
+      assert.equal(st.ls.instances[0].port, lsPort);
+      assert.ok(st.lan.pairUrl.includes('/__aglr/pair#'));
+      const probed = await hub.probeLsNow();
+      assert.equal(probed.ls.ok, true);
+      assert.equal(typeof probed.ls.latencyMs, 'number');
+      const hitsAfterProbe = calls.length;
+
+      assert.ok(calls.length > 0 && calls.every((c) => c.csrf === 'ls-csrf'));
+
+      const unauthPage = await fetch(`${base}/`, { headers: { Accept: 'text/html' } });
+      assert.equal(unauthPage.status, 200);
+      assert.ok((await unauthPage.text()).includes('/__aglr/auth/exchange'));
+      const unauthApi = await fetch(`${base}/api/conversations`);
+      assert.equal(unauthApi.status, 401);
+      assert.equal(calls.length, hitsAfterProbe);
+
+      const token = st.lan.pairUrl.split('#')[1];
+      const pairRes = await fetch(`${base}/__aglr/auth/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      assert.equal(pairRes.status, 200);
+      const pairData = await pairRes.json();
+      const cookie = `aglr_session=${encodeURIComponent(pairData.sessionToken)}`;
+      const api = (path, options = {}) =>
+        fetch(`${base}${path}`, {
+          ...options,
+          headers: { Cookie: cookie, 'Content-Type': 'application/json', ...options.headers },
+        });
+      const apiJson = async (path, options) => {
+        const res = await api(path, options);
+        return { status: res.status, data: await res.json() };
+      };
+
+      // Authenticated GET / serves Official Remote Control styled UI + all split CSS/JS modules
+      const appHtmlRes = await fetch(`${base}/`, { headers: { Cookie: cookie } });
+      assert.equal(appHtmlRes.status, 200);
+      const appHtml = await appHtmlRes.text();
+      assert.ok(appHtml.includes('/porta_app.js'));
+      assert.ok(appHtml.includes('Antigravity LAN · 实时远控'));
+      assert.ok(appHtml.includes('id="btn-model-picker"'));
+      assert.ok(appHtml.includes('id="btn-effort-picker"'));
+      assert.ok(appHtml.includes('id="model-popover"'));
+      assert.ok(!appHtml.includes('id="quota-popover"'));
+      assert.ok(!appHtml.includes('id="composer-quota"'));
+      assert.ok(appHtml.includes('id="btn-composer-stop"'));
+      assert.ok(appHtml.includes('id="btn-add-context"'));
+      assert.ok(appHtml.includes('id="btn-add-image"'));
+      assert.ok(appHtml.includes('class="sr-file-input"'));
+      assert.ok(appHtml.includes('id="btn-lightbox-close"'));
+      assert.ok(appHtml.includes('id="context-popover"'));
+      assert.ok(appHtml.includes('id="draft-canvas"'));
+      assert.ok(appHtml.includes('id="btn-workspace-picker"'));
+      assert.ok(appHtml.includes('No project'));
+      assert.ok(!appHtml.includes('id="btn-composer-new"'));
+      assert.ok(!appHtml.includes('id="modal-new"'));
+      assert.ok(!appHtml.includes('id="modal-models"'));
+      assert.ok(!appHtml.includes('planner-toggle'));
+
+      for (const cssRoute of [
+        '/css/porta_base.css',
+        '/css/porta_stream.css',
+        '/css/porta_cards.css',
+        '/css/porta_composer.css',
+      ]) {
+        const cssRes = await fetch(`${base}${cssRoute}`);
+        assert.equal(cssRes.status, 200, `Expected 200 for ${cssRoute}`);
+        assert.ok(cssRes.headers.get('content-type')?.includes('text/css'));
+      }
+      for (const jsRoute of [
+        '/markdown.js',
+        '/js/porta_icons.js',
+        '/js/porta_models.js',
+        '/js/porta_diff.js',
+        '/js/porta_sidebar.js',
+        '/js/porta_timeline.js',
+        '/js/porta_stream.js',
+        '/js/porta_context.js',
+        '/porta_app.js',
+      ]) {
+        const r = await fetch(`${base}${jsRoute}`);
+        assert.equal(r.status, 200, `Expected 200 for ${jsRoute}`);
+        assert.ok(r.headers.get('content-type')?.includes('application/javascript'));
+      }
+      const jsRes = await fetch(`${base}/porta_app.js`);
+      assert.ok((await jsRes.text()).includes('command-action'));
+      // Non-existent modular asset returns 404 (never falls back to HTML)
+      assert.equal((await fetch(`${base}/js/does_not_exist.js`)).status, 404);
+
+      const health = await apiJson('/api/health');
+      assert.equal(health.status, 200);
+      assert.equal(health.data.languageServers.length, 1);
+      assert.equal(health.data.languageServers[0].httpsPort, lsPort);
+      const models = await apiJson('/api/models');
+      assert.equal(models.data.clientModelConfigs[0].modelOrAlias.model, 'gemini-4-neon-high');
+
+      assert.equal(calls.some((c) => c.method === 'RetrieveUserQuotaSummary'), false);
+      const quota = await apiJson('/api/quota');
+      assert.equal(quota.status, 200);
+      assert.equal(quota.data.groups.length, 2);
+      const [geminiGroup, claudeGroup] = quota.data.groups;
+      assert.deepEqual(
+        geminiGroup.buckets.map((b) => [b.window, b.remainingFraction, b.disabled]),
+        [['weekly', 0.4, false], ['5h', 0.5, false]]
+      );
+      assert.equal(claudeGroup.buckets[0].remainingFraction, 0);
+      assert.equal(claudeGroup.buckets[1].disabled, true);
+      assert.equal(typeof quota.data.fetchedAt, 'string');
+      assert.equal(calls.filter((c) => c.method === 'RetrieveUserQuotaSummary').length, 1);
+
+      const workspaces = await apiJson('/api/workspaces');
+      assert.equal(workspaces.data.workspaceInfos[0].workspaceUri, 'file:///tmp/demo-app');
+      assert.equal(workspaces.data.homeDirPath, '/Users/demo');
+
+      const convs = await apiJson('/api/conversations');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].summary, 'Mock Session');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].status, 'CASCADE_RUN_STATUS_RUNNING');
+      assert.equal(convs.data.trajectorySummaries['subagent-unnamed-1'], undefined);
+      assert.equal(convs.data.trajectorySummaries['subagent-child-2'], undefined);
+
+      const all = await apiJson(`/api/conversations/${cascadeId}/steps?offset=0`);
+      assert.equal(all.data.steps.length, 5);
+      assert.equal(all.data.offset, 0);
+      const tail = await apiJson(`/api/conversations/${cascadeId}/steps?offset=0&tail=2`);
+      assert.equal(tail.data.offset, 3);
+      assert.equal(tail.data.steps.length, 2);
+      assert.equal(tail.data.stepCount, 5);
+      const recovered = await apiJson(`/api/conversations/${cascadeId}/steps?offset=2`);
+      assert.equal(recovered.status, 200);
+      assert.equal(recovered.data.steps.length, 3);
+      assert.equal(recovered.data.steps[0]._corrupted, true);
+      assert.ok(recovered.data.steps[0]._corruptedReason.includes('4MB'));
+      assert.equal(recovered.data.steps[1].type, 'CORTEX_STEP_TYPE_CODE_ACTION');
+
+      const sent = await apiJson(`/api/conversations/${cascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [{ type: 'text', text: '继续' }],
+          clientMessageId: 'opt-1',
+          model: 'gemini-4-neon-high',
+          plannerType: 'conversational',
+          fileAccessGranted: false,
+        }),
+      });
+      assert.equal(sent.status, 200);
+      const sendCall = calls.find((c) => c.method === 'SendUserCascadeMessage');
+      assert.equal(sendCall.body.cascadeId, cascadeId);
+      assert.deepEqual(sendCall.body.items, [{ type: 'text', text: '继续' }]);
+      assert.equal(sendCall.body.cascadeConfig.plannerConfig.requestedModel.model, 'gemini-4-neon-high');
+      assert.equal(sendCall.body.cascadeConfig.plannerConfig.plannerTypeConfig.conversational !== undefined, true);
+      assert.equal(sendCall.body.metadata.ideName, 'porta');
+      assert.equal(sendCall.body.cascadeConfig.plannerConfig.planExecuteConfig, undefined);
+
+      const orch = await apiJson(`/api/conversations/${cascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [{ type: 'text', text: '用 orchestrator' }],
+          model: 'MODEL_PLACEHOLDER_M532',
+          executionModel: 'MODEL_PLACEHOLDER_M556',
+          fileAccessGranted: false,
+        }),
+      });
+      assert.equal(orch.status, 200);
+      const orchCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
+      assert.deepEqual(orchCall.body.cascadeConfig.plannerConfig, {
+        plannerTypeConfig: { conversational: {} },
+        requestedModel: { model: 'MODEL_PLACEHOLDER_M532' },
+        planModel: 'MODEL_PLACEHOLDER_M532',
+        planExecuteConfig: { executionModel: 'MODEL_PLACEHOLDER_M556' },
+      });
+      await apiJson(`/api/conversations/${cascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ items: [{ type: 'text', text: 'x' }], model: 'MODEL_PLACEHOLDER_M532', executionModel: 'bad value!' }),
+      });
+      assert.equal(
+        calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1).body.cascadeConfig.plannerConfig.planExecuteConfig,
+        undefined
+      );
+      assert.equal(sendCall.body.metadata.allowFileAccess, undefined);
+      const afterSend = await apiJson(`/api/conversations/${cascadeId}/steps?offset=5`);
+      assert.equal(afterSend.data.steps[0].type, 'CORTEX_STEP_TYPE_USER_INPUT');
+      assert.equal(afterSend.data.steps[0].clientMessageId, 'opt-1');
+
+      // Media upload via POST /messages (strips data: prefix, preserves description, rejects invalid mimeType)
+      const imgSent = await apiJson(`/api/conversations/${cascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          media: [{ mimeType: 'image/png', inlineData: 'data:image/png;base64,iVBORw0KGgo=', description: 'shot.png' }],
+          clientMessageId: 'opt-img-1',
+        }),
+      });
+      assert.equal(imgSent.status, 200);
+      const imgSendCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
+      assert.deepEqual(imgSendCall.body.media, [
+        { mimeType: 'image/png', inlineData: 'iVBORw0KGgo=', description: 'shot.png' },
+      ]);
+      assert.ok(Array.isArray(imgSendCall.body.items) && imgSendCall.body.items.length === 1);
+
+      const badMedia = await apiJson(`/api/conversations/${cascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [{ type: 'text', text: 'bad' }],
+          media: [{ mimeType: 'application/pdf', inlineData: 'AAAA' }],
+        }),
+      });
+      assert.equal(badMedia.status, 400);
+
+      // Serving desktop-uploaded images under brain/.user_uploaded via /api/media & /api/files (auth + SVG CSP + path safety)
+      const uploadedDir = join(appData, 'brain', cascadeId, '.user_uploaded');
+      mkdirSync(uploadedDir, { recursive: true });
+      const pngPath = join(uploadedDir, 'media_desktop_test.png');
+      const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+      writeFileSync(pngPath, pngBytes);
+      const svgPath = join(uploadedDir, 'diagram.svg');
+      writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+      const unauthMedia = await fetch(`${base}/api/media?path=${encodeURIComponent(pngPath)}`);
+      assert.equal(unauthMedia.status, 401);
+
+      const mediaByPath = await fetch(`${base}/api/media?path=${encodeURIComponent(pngPath)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(mediaByPath.status, 200);
+      assert.equal(mediaByPath.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await mediaByPath.arrayBuffer()), pngBytes);
+
+      const mediaByUri = await fetch(`${base}/api/media?uri=${encodeURIComponent(`file://${pngPath}`)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(mediaByUri.status, 200);
+      assert.equal(mediaByUri.headers.get('content-type'), 'image/png');
+
+      const svgRes = await fetch(`${base}/api/files?path=${encodeURIComponent(svgPath)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(svgRes.status, 200);
+      assert.equal(svgRes.headers.get('content-type'), 'image/svg+xml');
+      assert.ok((svgRes.headers.get('content-security-policy') || '').includes("sandbox; default-src 'none'"));
+
+      const blockedRes = await fetch(`${base}/api/media?path=${encodeURIComponent('/etc/passwd')}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(blockedRes.status, 404);
+
+      const interactions = () => calls.filter((c) => c.method === 'HandleCascadeUserInteraction').map((c) => c.body);
+      assert.equal((await apiJson(`/api/conversations/${cascadeId}/command-action`, { method: 'POST', body: '{}' })).status, 400);
+      assert.equal(interactions().length, 0);
+
+      await apiJson(`/api/conversations/${cascadeId}/command-action`, {
+        method: 'POST',
+        body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 2, approved: true }),
+      });
+      await apiJson(`/api/conversations/${cascadeId}/file-permission`, {
+        method: 'POST',
+        body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 3, allow: true, scope: 1, absolutePathUri: 'file:///tmp/a' }),
+      });
+      await apiJson(`/api/conversations/${cascadeId}/ask-question`, {
+        method: 'POST',
+        body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 4, responses: [{ question: 'Q?', skipped: false }], cancelled: false }),
+      });
+      const [command, filePerm, ask] = interactions();
+      assert.equal(command.cascadeId, cascadeId);
+      assert.deepEqual(command.interaction, { trajectoryId: 'traj-1', stepIndex: 2, permission: { allow: true } });
+      assert.deepEqual(filePerm.interaction, {
+        trajectoryId: 'traj-1',
+        stepIndex: 3,
+        filePermission: { allow: true, scope: 1, absolutePathUri: 'file:///tmp/a' },
+      });
+      assert.deepEqual(ask.interaction, {
+        trajectoryId: 'traj-1',
+        stepIndex: 4,
+        askQuestion: { responses: [{ question: 'Q?', skipped: false }], cancelled: false },
+      });
+
+      assert.equal((await apiJson(`/api/conversations/${cascadeId}/stop`, { method: 'POST', body: '{}' })).status, 200);
+      assert.equal(calls.some((c) => c.method === 'CancelCascadeInvocation' && c.body.cascadeId === cascadeId), true);
+      assert.equal(ls.status, 'CASCADE_RUN_STATUS_IDLE');
+
+      const created = await apiJson('/api/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ fileAccessGranted: false }),
+      });
+      assert.equal(created.status, 201);
+      assert.equal(created.data.cascadeId, newCascadeId);
+      const startCall = calls.find((c) => c.method === 'StartCascade');
+      assert.equal(startCall.body.workspaceFolderAbsoluteUri, 'file:///tmp/demo-app');
+      assert.deepEqual(startCall.body.workspaceUris, ['file:///tmp/demo-app']);
+      assert.equal(startCall.body.source, 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT');
+
+      const createdNoProject = await apiJson('/api/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ noProject: true, fileAccessGranted: false }),
+      });
+      assert.equal(createdNoProject.status, 201);
+      assert.equal(createdNoProject.data.cascadeId, newCascadeId);
+      const noProjectStartCall = calls.filter((c) => c.method === 'StartCascade').at(-1);
+      assert.equal(noProjectStartCall.body.workspaceFolderAbsoluteUri, undefined);
+      assert.equal(noProjectStartCall.body.workspaceUris, undefined);
+      assert.equal(noProjectStartCall.body.noProject, undefined);
+      assert.equal(noProjectStartCall.body.source, 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT');
+
+      assert.equal((await apiJson(`/api/conversations/${newCascadeId}`, { method: 'DELETE' })).status, 200);
+      assert.equal(calls.some((c) => c.method === 'DeleteCascadeTrajectory' && c.body.cascadeId === newCascadeId), true);
+
+      ls.steps.push({
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        metadata: { sourceTrajectoryStepInfo: { trajectoryId: 'traj-1', stepIndex: ls.steps.length } },
+        runCommand: { proposedCommandLine: 'npm test', cwd: '/tmp/demo-app' },
+      });
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${started.port}/api/conversations/${cascadeId}/ws?session=${encodeURIComponent(pairData.sessionToken)}`
+      );
+      const got = [];
+      const waitMsg = (pred, timeoutMs = 4000) =>
+        new Promise((resolve, reject) => {
+          const hit = got.find(pred);
+          if (hit) return resolve(hit);
+          const timer = setTimeout(() => reject(new Error('ls stream ws timeout')), timeoutMs);
+          const onMsg = () => {
+            const found = got.find(pred);
+            if (found) {
+              clearTimeout(timer);
+              ws.removeEventListener('message', onMsg);
+              resolve(found);
+            }
+          };
+          ws.addEventListener('message', onMsg);
+        });
+      ws.addEventListener('message', (ev) => {
+        try {
+          got.push(JSON.parse(String(ev.data)));
+        } catch {}
+      });
+
+      await new Promise((resolve, reject) => {
+        ws.addEventListener('open', resolve, { once: true });
+        ws.addEventListener('error', reject, { once: true });
+      });
+      ws.send(JSON.stringify({ type: 'sync', fromOffset: ls.steps.length - 1 }));
+      const ready = await waitMsg((m) => m.type === 'ready');
+      assert.equal(ready.stepCount, ls.steps.length);
+      assert.equal(ready.running, false);
+      const delta = await waitMsg(
+        (m) => m.type === 'steps' && m.steps.some((s) => s.status === 'CORTEX_STEP_STATUS_WAITING')
+      );
+      assert.equal(delta.steps.at(-1).runCommand.proposedCommandLine, 'npm test');
+
+      ls.status = 'CASCADE_RUN_STATUS_RUNNING';
+      await waitMsg((m) => m.type === 'status' && m.running === true, 5000);
+      assert.equal(hub.getPanelState().devices.find((d) => d.id === pairData.device.id)?.online, true);
+
+      // Finalize output and transition back to IDLE: WS must flush final DONE step and emit status running=false
+      const finalStepIdx = ls.steps.length;
+      ls.steps.push({
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_GENERATING',
+        plannerResponse: { response: '正在输出' },
+      });
+      await waitMsg(
+        (m) =>
+          m.type === 'steps' &&
+          m.steps.some((s) => s.status === 'CORTEX_STEP_STATUS_GENERATING' && s.plannerResponse?.response === '正在输出'),
+        3000
+      );
+      ls.steps[finalStepIdx] = {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { response: '输出完成', modifiedResponse: '输出完成' },
+      };
+      ls.status = 'CASCADE_RUN_STATUS_IDLE';
+      await waitMsg(
+        (m) =>
+          m.type === 'steps' &&
+          m.steps.some((s) => s.status === 'CORTEX_STEP_STATUS_DONE' && s.plannerResponse?.modifiedResponse === '输出完成'),
+        3000
+      );
+      await waitMsg((m) => m.type === 'status' && m.running === false, 3000);
+
+      const badWsRejected = await new Promise((resolve) => {
+        const bw = new WebSocket(
+          `ws://127.0.0.1:${started.port}/other?session=${encodeURIComponent(pairData.sessionToken)}`
+        );
+        bw.addEventListener('open', () => resolve(false));
+        bw.addEventListener('error', () => resolve(true));
+        bw.addEventListener('close', () => resolve(true));
+      });
+      assert.equal(badWsRejected, true);
+
+      // Verify Fork, Feedback, Revert-Preview & Revert APIs
+      const forkRes = await fetch(`${base}/api/conversations/${cascadeId}/fork`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: 1, sourceWorkspaceUris: ['file:///tmp/demo-app'] }),
+      });
+      assert.equal(forkRes.status, 200);
+      const forkData = await forkRes.json();
+      assert.equal(forkData.newCascadeId, '44444444-0000-0000-0000-000000000000');
+      assert.equal(calls.find((c) => c.method === 'ForkConversation')?.body?.forkAtStepIndex, 1);
+
+      const fbRes = await fetch(`${base}/api/conversations/${cascadeId}/feedback`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: 1, rating: 'up', messageId: 'msg-1' }),
+      });
+      assert.equal(fbRes.status, 200);
+      const fbData = await fbRes.json();
+      assert.equal(fbData.ok, true);
+      assert.equal(
+        calls.find((c) => c.method === 'RecordInteractiveCascadeFeedback')?.body?.acknowledgementType,
+        'ACKNOWLEDGEMENT_TYPE_ACCEPT'
+      );
+      assert.equal(calls.find((c) => c.method === 'RecordChatFeedback')?.body?.feedback, 'FEEDBACK_TYPE_ACCEPT');
+
+      const previewRes = await fetch(`${base}/api/conversations/${cascadeId}/revert-preview`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: 0 }),
+      });
+      assert.equal(previewRes.status, 200);
+      const previewData = await previewRes.json();
+      assert.equal(previewData.codeEditPreviews?.length, 1);
+
+      const revRes = await fetch(`${base}/api/conversations/${cascadeId}/revert`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: 1 }),
+      });
+      assert.equal(revRes.status, 200);
+      const revData = await revRes.json();
+      assert.deepEqual(revData.metadata?.revertedUris, ['file:///tmp/demo-app/a.ts']);
+      assert.equal(calls.find((c) => c.method === 'RevertToCascadeStep')?.body?.stepIndex, 1);
+
+      const closeP = new Promise((resolve) => ws.addEventListener('close', resolve, { once: true }));
+      hub.revokeDevice(pairData.device.id);
+      await closeP;
+    } finally {
+      await hub.destroy();
+      for (const s of mockSockets) s.destroy();
+      if (mockLanguageServer.listening) {
+        mockLanguageServer.closeAllConnections?.();
+        await new Promise((r) => mockLanguageServer.close(r));
+      }
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(appData, { recursive: true, force: true });
+    }
+  });
+}

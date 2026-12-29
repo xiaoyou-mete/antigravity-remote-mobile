@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#ffffff">
+  <title>Antigravity LAN Gateway</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #131314;
+      --card: #1e1f20;
+      --input-bg: #131314;
+      --fg: #e3e3e3;
+      --muted: #8e918f;
+      --border: rgba(255, 255, 255, 0.11);
+      --btn-bg: #e3e3e3;
+      --btn-fg: #131314;
+      --accent: #8ab4f8;
+      --danger: #ea4335;
+      --ok: #34a853;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #ffffff;
+        --card: #ffffff;
+        --input-bg: #f5f6f8;
+        --fg: #1f1f1f;
+        --muted: #747775;
+        --border: #e3e5e8;
+        --btn-bg: #1f1f1f;
+        --btn-fg: #ffffff;
+        --accent: #1a73e8;
+        --danger: #d93025;
+        --ok: #188038;
+      }
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 30px 24px;
+      text-align: center;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08);
+    }
+    .logo {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 14px;
+      border-radius: 16px;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .sub {
+      margin: 0 0 22px;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+    form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    input {
+      width: 100%;
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      padding: 13px 14px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--input-bg);
+      color: var(--fg);
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    button {
+      width: 100%;
+      border: none;
+      background: var(--btn-bg);
+      color: var(--btn-fg);
+      font-size: 15px;
+      font-weight: 600;
+      border-radius: 999px;
+      padding: 13px 18px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .msg {
+      margin-top: 12px;
+      border-radius: 12px;
+      padding: 9px 12px;
+      font-size: 13px;
+      display: none;
+    }
+    .msg.error {
+      display: block;
+      color: var(--danger);
+      background: rgba(217, 48, 37, 0.12);
+    }
+    .msg.ok {
+      display: block;
+      color: var(--ok);
+      background: rgba(24, 128, 56, 0.12);
+    }
+    .tip {
+      margin-top: 18px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="screen">
+    <div class="card">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="26" height="26" fill="none">
+          <defs>
+            <linearGradient id="aglr-pair-g" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#4285F4"/>
+              <stop offset="36%" stop-color="#9B72CB"/>
+              <stop offset="68%" stop-color="#D96570"/>
+              <stop offset="100%" stop-color="#F2A600"/>
+            </linearGradient>
+          </defs>
+          <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-pair-g)"/>
+        </svg>
+      </div>
+      <h1>Antigravity 局域网远控</h1>
+      <p class="sub" id="status-text">输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。</p>
+      <form id="pair-form" autocomplete="off">
+        <input
+          id="pin-input"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9 ]*"
+          maxlength="7"
+          placeholder="输入 6 位配对码"
+          aria-label="6 位配对码"
+          required
+        >
+        <button type="submit" id="submit-btn">验证并连接</button>
+      </form>
+      <div id="msg" class="msg" role="alert"></div>
+      <div class="tip">纯局域网直连 · 零云端中转延迟</div>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const form = document.getElementById('pair-form');
+      const pinInput = document.getElementById('pin-input');
+      const submitBtn = document.getElementById('submit-btn');
+      const statusText = document.getElementById('status-text');
+      const msgEl = document.getElementById('msg');
+
+      function showMsg(kind, text) {
+        msgEl.className = 'msg ' + kind;
+        msgEl.textContent = text;
+      }
+
+      async function exchange(payload) {
+        submitBtn.disabled = true;
+        msgEl.className = 'msg';
+        try {
+          const res = await fetch('/__aglr/auth/exchange', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            showMsg('error', data.error || '配对失败，请重新扫码');
+            return false;
+          }
+          showMsg('ok', '认证成功，正在进入会话…');
+          location.replace('/');
+          return true;
+        } catch {
+          showMsg('error', '无法连接电脑端网关，请确认手机与电脑在同一局域网');
+          return false;
+        } finally {
+          submitBtn.disabled = false;
+        }
+      }
+
+      const hashToken = (location.hash || '').replace(/^#/, '').trim();
+      if (hashToken && /^[0-9a-f]{24,}$/i.test(hashToken)) {
+        history.replaceState(null, '', '/__aglr/pair');
+        statusText.textContent = '正在完成扫码安全认证…';
+        exchange({ token: hashToken }).then((ok) => {
+          if (!ok) {
+            statusText.textContent = '请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。';
+          }
+        });
+      }
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const pin = pinInput.value.trim();
+        if (!pin) return;
+        exchange({ pin });
+      });
+    })();
+  </script>
+</body>
+</html>

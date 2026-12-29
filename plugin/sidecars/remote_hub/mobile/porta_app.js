@@ -1,0 +1,1538 @@
+/**
+ * Antigravity LAN Remote Mobile Controller.
+ *
+ * Orchestrates modular components (`porta_icons.js`, `porta_models.js`,
+ * `porta_diff.js`, `porta_sidebar.js`, `porta_stream.js`), WebSocket delta
+ * sync, Official Remote Control smart composer controls, and remote approvals.
+ */
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = window.escHtml;
+  const renderMd = window.renderMarkdown;
+  const AGLR = window.AGLR;
+  const { SVG_ICONS } = AGLR;
+  const { baseName } = AGLR.utils;
+  const { buildModelTree, findModelTrail, createModelController } = AGLR.models;
+  const {
+    GROUP_PREVIEW_COUNT,
+    GROUP_EXPAND_STEP,
+    isVisibleConversation,
+    createWorkspacePickerController,
+    createSidebarRenderer,
+  } = AGLR.sidebar;
+  const {
+    getFilePermissionRequest,
+    getAskQuestionRequest,
+    stepSource,
+    approvalKey,
+    mergeWsStepsDelta,
+    createStreamController,
+  } = AGLR.stream;
+  const { composeOutgoingPayload, createContextController } = AGLR.context;
+
+  const PAGE_SIZE = 100;
+  const THEME_KEY = 'aglr_theme';
+  const MODEL_KEY = 'aglr_porta_model';
+  const COLLAPSED_GROUPS_KEY = 'aglr_collapsed_groups';
+  const FEEDBACK_KEY = 'aglr_msg_feedback';
+  const MAX_FEEDBACK_ENTRIES = 200;
+
+  function loadFeedbackMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(FEEDBACK_KEY) || '{}');
+      const map = new Map();
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (v === 'up' || v === 'down') map.set(k, v);
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  function saveFeedbackMap(map) {
+    try {
+      const entries = [...map.entries()].slice(-MAX_FEEDBACK_ENTRIES);
+      localStorage.setItem(FEEDBACK_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function loadCollapsedGroups() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) || '[]');
+      return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveCollapsedGroups(set) {
+    try {
+      localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...set]));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  const state = {
+    conversations: [],
+    workspaces: [],
+    models: [],
+    modelSorts: [],
+    groupedModels: {},
+    quota: [],
+    quotaError: '',
+    selectedModel: localStorage.getItem(MODEL_KEY) || '',
+    modelMenuOpen: false,
+    modelMenuPath: [],
+    modelMenuView: 'models',
+    selectedWorkspaceUri: '',
+    workspaceMenuOpen: false,
+    workspaceSearch: '',
+    contextMenuOpen: false,
+    contextMenuView: 'root',
+    pendingAttachments: [],
+    processingAttachments: false,
+    filter: 'all',
+    search: '',
+    collapsedGroups: loadCollapsedGroups(),
+    groupLimits: new Map(),
+    showAllGroups: false,
+    activeId: '',
+    activeSummary: null,
+    steps: [],
+    baseOffset: 0,
+    endOffset: 0,
+    hasMore: false,
+    loadingOlder: false,
+    optimisticMsgs: [],
+    ws: null,
+    wsConnected: false,
+    wsRunning: false,
+    wsStatusKnown: false,
+    reconnectTimer: null,
+    reconnectDelay: 400,
+    stickBottom: true,
+    expandedKeys: new Set(),
+    manualClosedKeys: new Set(),
+    respondedKeys: new Set(),
+    askDrafts: new Map(),
+    rawTextByKey: new Map(),
+    feedbackByKey: loadFeedbackMap(),
+    renderScheduled: false,
+    streamObserver: null,
+    gen: 0,
+  };
+
+  function applyTheme(theme) {
+    const resolved =
+      theme === 'light' || theme === 'dark'
+        ? theme
+        : window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark';
+    document.documentElement.dataset.theme = resolved;
+    const meta = $('meta-theme-color');
+    if (meta) meta.setAttribute('content', resolved === 'light' ? '#ffffff' : '#131314');
+  }
+  applyTheme(localStorage.getItem(THEME_KEY) || 'auto');
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+  }
+
+  let confirmResolver = null;
+  let confirmPrevFocus = null;
+
+  function closeConfirmDialog(accepted) {
+    const dialog = $('confirm-dialog');
+    dialog?.classList.add('hidden');
+    const resolve = confirmResolver;
+    confirmResolver = null;
+    const prev = confirmPrevFocus;
+    confirmPrevFocus = null;
+    if (prev && typeof prev.focus === 'function') {
+      try {
+        prev.focus();
+      } catch {
+        // ignore focus errors
+      }
+    }
+    if (resolve) resolve(Boolean(accepted));
+  }
+
+  function openConfirmDialog({
+    title = '确认操作',
+    message = '',
+    confirmText = '确定',
+    cancelText = '取消',
+    danger = false,
+  } = {}) {
+    const dialog = $('confirm-dialog');
+    if (!dialog) return Promise.resolve(false);
+    if (confirmResolver) closeConfirmDialog(false);
+
+    const titleEl = $('confirm-dialog-title');
+    const msgEl = $('confirm-dialog-message');
+    const cancelBtn = $('confirm-btn-cancel');
+    const okBtn = $('confirm-btn-ok');
+
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (cancelBtn) cancelBtn.textContent = cancelText;
+    if (okBtn) {
+      okBtn.textContent = confirmText;
+      okBtn.classList.toggle('danger', Boolean(danger));
+      okBtn.classList.toggle('primary', !danger);
+    }
+
+    confirmPrevFocus = document.activeElement || null;
+    dialog.classList.remove('hidden');
+    (danger ? cancelBtn : okBtn)?.focus?.();
+
+    return new Promise((resolve) => {
+      confirmResolver = resolve;
+    });
+  }
+
+  async function api(path, options = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    };
+    const res = await fetch(path, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      ...options,
+      headers,
+    });
+    if (res.status === 401) {
+      location.replace('/__aglr/pair');
+      throw new Error('Unauthorized');
+    }
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { raw: text };
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function setStatusDot(id, tone, titleText) {
+    const el = $(id);
+    if (!el) return;
+    el.className = `status-dot-wrap ${tone}`;
+    if (titleText) el.setAttribute('title', titleText);
+    const txt = el.querySelector('.rtt-text');
+    if (txt && titleText) txt.textContent = titleText;
+  }
+
+  function isConversationRunning() {
+    if (state.wsConnected && state.wsStatusKnown) {
+      return Boolean(state.wsRunning);
+    }
+    return Boolean(state.wsRunning || state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING');
+  }
+
+  function applyWsRunningState(running, { refreshOnIdle = false } = {}) {
+    const next = Boolean(running);
+    const prev = isConversationRunning();
+    state.wsStatusKnown = true;
+    state.wsRunning = next;
+    const nextStatus = next ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
+    if (state.activeSummary) {
+      state.activeSummary.status = nextStatus;
+    }
+    if (state.activeId) {
+      const hit = state.conversations.find((c) => c.id === state.activeId);
+      if (hit?.summary) hit.summary.status = nextStatus;
+    }
+    if (next !== prev) {
+      renderConversationList();
+    }
+    renderChatHeader();
+    streamCtrl.scheduleRenderStream();
+    if (!next && refreshOnIdle) {
+      loadConversations({ silent: true });
+      modelCtrl.loadModels();
+    }
+  }
+
+  function syncComposerActionState() {
+    const input = $('composer-input');
+    const hasText = Boolean(input && input.value && input.value.trim().length > 0);
+    const hasAttachments = Boolean(state.pendingAttachments && state.pendingAttachments.length > 0);
+    const hasPayload = hasText || hasAttachments;
+    const running = isConversationRunning();
+    const sendBtn = $('btn-send');
+    const composerStopBtn = $('btn-composer-stop');
+    const headerStopBtn = $('btn-stop');
+
+    const showComposerStop = Boolean(running && !hasPayload && state.activeId);
+    if (composerStopBtn) composerStopBtn.classList.toggle('hidden', !showComposerStop);
+    if (sendBtn) {
+      sendBtn.classList.toggle('hidden', showComposerStop);
+      sendBtn.classList.toggle('has-text', hasPayload);
+    }
+    if (headerStopBtn) headerStopBtn.classList.toggle('hidden', !(running && hasPayload));
+  }
+
+  function renderChatHeader() {
+    if (!state.activeId) {
+      const titleEl = $('chat-title');
+      if (titleEl) titleEl.textContent = '新会话';
+      $('chat-run-dot')?.classList.add('hidden');
+      $('btn-jump-approval')?.classList.add('hidden');
+      syncComposerActionState();
+      return;
+    }
+    $('chat-title').textContent = state.activeSummary?.summary || '新会话';
+    const running = isConversationRunning();
+    $('chat-run-dot')?.classList.toggle('hidden', !running);
+
+    const trajId = state.activeSummary?.trajectoryId || state.activeId;
+    const hasWaiting = state.steps.some(
+      (s, i) =>
+        s.status === 'CORTEX_STEP_STATUS_WAITING' &&
+        !state.respondedKeys.has(approvalKey(s, state.baseOffset + i, trajId))
+    );
+    $('btn-jump-approval')?.classList.toggle('hidden', !hasWaiting);
+    syncComposerActionState();
+  }
+
+  const modelCtrl = createModelController({
+    state,
+    $,
+    esc,
+    api,
+    modelKey: MODEL_KEY,
+  });
+
+  const { renderConversationList } = createSidebarRenderer({ state, $, esc });
+  const wsPickerCtrl = createWorkspacePickerController({ state, $, esc });
+  const ctxCtrl = createContextController({
+    state,
+    $,
+    esc,
+    showToast,
+    onAttachmentsChanged: syncComposerActionState,
+    closeOtherPopovers: () => {
+      modelCtrl.closeModelPopover();
+    },
+  });
+
+  const streamCtrl = createStreamController({
+    state,
+    $,
+    esc,
+    renderMd,
+    isConversationRunning,
+    onRendered: renderChatHeader,
+  });
+
+  async function loadHealth() {
+    try {
+      const h = await api('/api/health');
+      const lsCount = Array.isArray(h.languageServers) ? h.languageServers.length : 0;
+      if (lsCount > 0) {
+        setStatusDot('health-pill', 'ok', `已连接 ${lsCount} 个 Language Server`);
+      } else {
+        setStatusDot('health-pill', 'err', '未发现 Language Server');
+      }
+    } catch {
+      setStatusDot('health-pill', 'err', 'Language Server 离线');
+    }
+  }
+
+  async function loadWorkspaces() {
+    try {
+      const res = await api('/api/workspaces');
+      state.workspaces = Array.isArray(res.workspaceInfos) ? res.workspaceInfos : [];
+      wsPickerCtrl.syncTrigger();
+      if (state.workspaceMenuOpen) wsPickerCtrl.renderPopover();
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function loadConversations({ silent = false } = {}) {
+    try {
+      const res = await api('/api/conversations');
+      const summaries = res.trajectorySummaries || {};
+      state.conversations = Object.entries(summaries)
+        .filter(([id, summary]) => isVisibleConversation(id, summary, state.activeId))
+        .map(([id, summary]) => ({ id, summary }))
+        .sort((a, b) => Date.parse(b.summary.lastModifiedTime || 0) - Date.parse(a.summary.lastModifiedTime || 0));
+
+      if (state.activeId) {
+        const hit = state.conversations.find((c) => c.id === state.activeId);
+        if (hit) {
+          const prevRunning = isConversationRunning();
+          const summary = { ...hit.summary };
+          if (state.wsConnected && state.wsStatusKnown) {
+            summary.status = state.wsRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
+            hit.summary = summary;
+          }
+          state.activeSummary = summary;
+          renderChatHeader();
+          if (isConversationRunning() !== prevRunning) {
+            streamCtrl.scheduleRenderStream();
+          }
+        }
+      }
+      renderConversationList();
+    } catch (err) {
+      if (!silent) showToast(err.message || '加载会话列表失败');
+      if (!state.conversations.length && $('conv-list')) {
+        $('conv-list').innerHTML = `<div class="list-empty">${esc(err.message || '无法连接 Antigravity Language Server')}</div>`;
+      }
+    }
+  }
+
+  function closeWs() {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    if (state.ws) {
+      const old = state.ws;
+      state.ws = null;
+      try {
+        old.close();
+      } catch {}
+    }
+    state.wsConnected = false;
+    state.wsStatusKnown = false;
+  }
+
+  async function openConversation(cascadeId) {
+    state.gen += 1;
+    const gen = state.gen;
+    closeWs();
+    wsPickerCtrl.close();
+
+    state.activeId = cascadeId;
+    const hit = state.conversations.find((c) => c.id === cascadeId);
+    state.activeSummary = hit?.summary || null;
+    state.steps = [];
+    state.baseOffset = 0;
+    state.endOffset = 0;
+    state.hasMore = false;
+    state.wsRunning = state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING';
+    state.wsStatusKnown = false;
+    state.optimisticMsgs = [];
+    state.expandedKeys.clear();
+    state.manualClosedKeys.clear();
+    state.rawTextByKey.clear();
+    state.stickBottom = true;
+
+    $('view-app').classList.add('in-chat');
+    $('draft-canvas')?.classList.add('hidden');
+    $('chat-stream')?.classList.remove('hidden');
+    $('ws-banner')?.classList.add('hidden');
+    $('chat-stream').innerHTML = '<div class="list-empty">正在加载会话流…</div>';
+    renderConversationList();
+    renderChatHeader();
+
+    try {
+      const total = state.activeSummary?.stepCount || 0;
+      const startOffset = total > 0 ? Math.max(0, total - PAGE_SIZE) : 0;
+      const qs = new URLSearchParams({ offset: String(startOffset) });
+      if (total === 0) qs.set('tail', String(PAGE_SIZE));
+      const res = await api(`/api/conversations/${encodeURIComponent(cascadeId)}/steps?${qs}`);
+      if (gen !== state.gen) return;
+
+      const fetched = Array.isArray(res.steps) ? res.steps : [];
+      const offset = typeof res.offset === 'number' ? res.offset : startOffset;
+      state.steps = fetched;
+      state.baseOffset = offset;
+      state.endOffset = offset + fetched.length;
+      state.hasMore = offset > 0;
+
+      streamCtrl.renderStream();
+      connectWs(cascadeId, state.endOffset, gen);
+    } catch (err) {
+      if (gen !== state.gen) return;
+      $('chat-stream').innerHTML = `<div class="list-empty">${esc(err.message || '加载失败')}</div>`;
+    }
+  }
+
+  async function loadOlderSteps() {
+    if (!state.activeId || state.loadingOlder || state.baseOffset <= 0) return;
+    state.loadingOlder = true;
+    const gen = state.gen;
+    const container = $('chat-stream');
+    const prevScrollHeight = container.scrollHeight;
+    const prevScrollTop = container.scrollTop;
+
+    const newOffset = Math.max(0, state.baseOffset - PAGE_SIZE);
+    const limit = state.baseOffset - newOffset;
+    try {
+      const res = await api(
+        `/api/conversations/${encodeURIComponent(state.activeId)}/steps?offset=${newOffset}&limit=${limit}`
+      );
+      if (gen !== state.gen) return;
+      const older = Array.isArray(res.steps) ? res.steps : [];
+      if (older.length > 0) {
+        state.steps = older.concat(state.steps);
+        state.baseOffset = typeof res.offset === 'number' ? res.offset : newOffset;
+        state.hasMore = state.baseOffset > 0;
+        const wasStick = state.stickBottom;
+        state.stickBottom = false;
+        streamCtrl.renderStream();
+        container.scrollTop = container.scrollHeight - prevScrollHeight + prevScrollTop;
+        state.stickBottom = wasStick;
+      } else {
+        state.hasMore = false;
+      }
+    } catch (err) {
+      showToast(err.message || '加载更早消息失败');
+    } finally {
+      state.loadingOlder = false;
+    }
+  }
+
+  function connectWs(cascadeId, fromOffset, gen) {
+    if (gen !== state.gen) return;
+    clearTimeout(state.reconnectTimer);
+    setStatusDot('ws-pill', 'connecting', '连接中');
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/api/conversations/${encodeURIComponent(cascadeId)}/ws`);
+    state.ws = ws;
+
+    ws.onopen = () => {
+      if (gen !== state.gen || state.ws !== ws) {
+        try {
+          ws.close();
+        } catch {}
+        return;
+      }
+      state.wsConnected = true;
+      state.reconnectDelay = 400;
+      $('ws-banner')?.classList.add('hidden');
+      setStatusDot('ws-pill', 'ok', '实时流已连接');
+      ws.send(JSON.stringify({ type: 'sync', fromOffset }));
+    };
+
+    ws.onmessage = (ev) => {
+      if (gen !== state.gen || state.ws !== ws) return;
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ready') {
+        if (typeof msg.running === 'boolean') {
+          applyWsRunningState(msg.running);
+        }
+        return;
+      }
+      if (msg.type === 'status') {
+        applyWsRunningState(Boolean(msg.running), { refreshOnIdle: true });
+        return;
+      }
+      if (msg.type === 'steps') {
+        const deltaOffset = typeof msg.offset === 'number' ? msg.offset : state.endOffset;
+        const newSteps = Array.isArray(msg.steps) ? msg.steps : [];
+        if (!newSteps.length) return;
+
+        const merged = mergeWsStepsDelta(
+          state.steps,
+          state.baseOffset,
+          state.endOffset,
+          deltaOffset,
+          newSteps
+        );
+        if (merged.applied) {
+          state.steps = merged.steps;
+          state.baseOffset = merged.baseOffset;
+          state.endOffset = merged.endOffset;
+          state.hasMore = state.baseOffset > 0;
+          const seenClientIds = new Set(newSteps.map((s) => s.clientMessageId).filter(Boolean));
+          if (seenClientIds.size > 0) {
+            state.optimisticMsgs = state.optimisticMsgs.filter((m) => !seenClientIds.has(m.optimisticId));
+          }
+          streamCtrl.scheduleRenderStream();
+        }
+      }
+    };
+
+    ws.onclose = () => {
+      if (gen !== state.gen) return;
+      if (state.ws === ws) state.ws = null;
+      state.wsConnected = false;
+      state.wsStatusKnown = false;
+      setStatusDot('ws-pill', 'err', '重连中');
+      $('ws-banner')?.classList.remove('hidden');
+      const delay = state.reconnectDelay;
+      state.reconnectDelay = Math.min(2500, Math.round(delay * 1.5));
+      state.reconnectTimer = setTimeout(() => {
+        if (gen === state.gen && state.activeId === cascadeId) {
+          connectWs(cascadeId, state.endOffset, gen);
+        }
+      }, delay);
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {}
+    };
+  }
+
+  async function handleSend() {
+    if (state.processingAttachments) {
+      showToast('图片处理中，请稍候…');
+      return;
+    }
+    const input = $('composer-input');
+    const text = input.value.trim();
+    const staged = (state.pendingAttachments || []).slice();
+    if (!text && !staged.length) return;
+
+    const payload = composeOutgoingPayload(text, staged);
+    if (!payload.items.length) return;
+
+    const optimisticId = globalThis.crypto?.randomUUID?.() || `opt-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const wasDraft = !state.activeId;
+    const wsUri = state.selectedWorkspaceUri || $('new-conv-workspace')?.value || undefined;
+    input.value = '';
+    input.style.height = 'auto';
+    ctxCtrl.clearAttachments();
+    wsPickerCtrl.close();
+    syncComposerActionState();
+
+    if (wasDraft) {
+      $('view-app').classList.add('in-chat');
+      $('draft-canvas')?.classList.add('hidden');
+      $('chat-stream')?.classList.remove('hidden');
+      $('chat-stream').innerHTML = '';
+      state.steps = [];
+      state.baseOffset = 0;
+      state.endOffset = 0;
+      state.hasMore = false;
+    }
+
+    state.optimisticMsgs.push({
+      optimisticId,
+      text: payload.displayText,
+      media: payload.previewMedia,
+      status: 'sending',
+    });
+    state.stickBottom = true;
+    streamCtrl.renderStream();
+
+    try {
+      let targetId = state.activeId;
+      if (!targetId) {
+        const created = await api('/api/conversations', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(wsUri ? { workspaceFolderAbsoluteUri: wsUri } : { noProject: true }),
+            fileAccessGranted: false,
+          }),
+        });
+        targetId = created.cascadeId;
+        state.activeId = targetId;
+        state.activeSummary = {
+          summary: '新会话',
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          workspaces: wsUri ? [{ workspaceFolderAbsoluteUri: wsUri }] : [],
+        };
+        state.wsRunning = true;
+        state.wsStatusKnown = false;
+        renderChatHeader();
+      }
+
+      await api(`/api/conversations/${encodeURIComponent(targetId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          items: payload.items,
+          ...(payload.media.length ? { media: payload.media } : {}),
+          clientMessageId: optimisticId,
+          ...modelCtrl.modelPayload(),
+          fileAccessGranted: false,
+        }),
+      });
+      if (wasDraft) {
+        connectWs(targetId, 0, state.gen);
+      } else if (!state.wsConnected) {
+        openConversation(targetId);
+      }
+      loadConversations({ silent: true });
+    } catch (err) {
+      const hit = state.optimisticMsgs.find((m) => m.optimisticId === optimisticId);
+      if (hit) hit.status = 'failed';
+      streamCtrl.renderStream();
+      showToast(err.message || '发送失败');
+    }
+  }
+
+  async function stopActiveConversation() {
+    if (!state.activeId) return;
+    try {
+      await api(`/api/conversations/${encodeURIComponent(state.activeId)}/stop`, { method: 'POST' });
+      showToast('已发送停止指令');
+    } catch (err) {
+      showToast(err.message || '停止失败');
+    }
+  }
+
+  async function handleForkConversation(absIdx) {
+    const activeId = state.activeId;
+    if (!activeId || !Number.isInteger(absIdx) || absIdx < 0) return;
+    const ok = await openConfirmDialog({
+      title: '分叉会话',
+      message: '将从此条回复处创建一个新的独立会话分支，原会话内容保持不变。',
+      confirmText: '创建分支',
+      cancelText: '取消',
+      danger: false,
+    });
+    if (!ok || state.activeId !== activeId) return;
+
+    const sourceWorkspaceUris = Array.isArray(state.activeSummary?.workspaces)
+      ? state.activeSummary.workspaces
+          .map((w) => w?.workspaceFolderAbsoluteUri)
+          .filter((u) => typeof u === 'string' && u.trim())
+      : [];
+
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(activeId)}/fork`, {
+        method: 'POST',
+        body: JSON.stringify({
+          stepIndex: absIdx,
+          targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE',
+          ...(sourceWorkspaceUris.length ? { sourceWorkspaceUris } : {}),
+        }),
+      });
+      const newId = res?.newCascadeId || res?.cascadeId || '';
+      await loadConversations({ silent: true });
+      if (newId) {
+        showToast('已创建分支会话');
+        await openConversation(newId);
+      } else {
+        showToast('已创建分支会话');
+      }
+    } catch (err) {
+      showToast(err.message || 'Fork 会话失败');
+    }
+  }
+
+  async function handleMessageFeedback(absIdx, dir, messageId) {
+    const activeId = state.activeId;
+    if (!activeId || !Number.isInteger(absIdx) || absIdx < 0) return;
+    if (dir !== 'up' && dir !== 'down') return;
+
+    const fbKey = `${activeId}:${absIdx}`;
+    const prev = state.feedbackByKey.get(fbKey) || '';
+    const next = prev === dir ? '' : dir;
+
+    if (next) state.feedbackByKey.set(fbKey, next);
+    else state.feedbackByKey.delete(fbKey);
+    saveFeedbackMap(state.feedbackByKey);
+    streamCtrl.renderStream();
+
+    try {
+      await api(`/api/conversations/${encodeURIComponent(activeId)}/feedback`, {
+        method: 'POST',
+        body: JSON.stringify({
+          stepIndex: absIdx,
+          rating: next || 'clear',
+          ...(messageId ? { messageId } : {}),
+        }),
+      });
+      if (next === 'up') showToast('感谢点赞反馈');
+      else if (next === 'down') showToast('已记录点踩反馈');
+      else showToast('已取消反馈');
+    } catch (err) {
+      if (prev) state.feedbackByKey.set(fbKey, prev);
+      else state.feedbackByKey.delete(fbKey);
+      saveFeedbackMap(state.feedbackByKey);
+      streamCtrl.renderStream();
+      showToast(err.message || '提交反馈失败');
+    }
+  }
+
+  async function handleUndoMessage(absIdx, draftText) {
+    const activeId = state.activeId;
+    if (!activeId || !Number.isInteger(absIdx) || absIdx < 0) return;
+    if (isConversationRunning()) {
+      showToast('任务运行中，请先停止再撤回');
+      return;
+    }
+
+    const targetStep = Math.max(0, absIdx - 1);
+    let previewFiles = [];
+    try {
+      const preview = await api(`/api/conversations/${encodeURIComponent(activeId)}/revert-preview`, {
+        method: 'POST',
+        body: JSON.stringify({ stepIndex: targetStep }),
+      });
+      if (Array.isArray(preview?.codeEditPreviews)) {
+        previewFiles = preview.codeEditPreviews
+          .map((p) => baseName(p?.fileUri || ''))
+          .filter(Boolean);
+      }
+    } catch {
+      // Best-effort preview; continue with confirmation even if unsupported
+    }
+
+    let message = '确定回退到此条消息之前吗？将撤回此条消息及之后的全部回复';
+    if (previewFiles.length > 0) {
+      const sample = previewFiles.slice(0, 3).join('、');
+      const more = previewFiles.length > 3 ? ` 等 ${previewFiles.length} 个文件` : '';
+      message += `，并还原 ${previewFiles.length} 个文件的代码修改（${sample}${more}）`;
+    }
+    message += draftText ? '，原消息文本会保留在输入框中。' : '。';
+
+    const ok = await openConfirmDialog({
+      title: '撤回消息',
+      message,
+      confirmText: '撤回',
+      cancelText: '取消',
+      danger: true,
+    });
+    if (!ok || state.activeId !== activeId) return;
+
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(activeId)}/revert`, {
+        method: 'POST',
+        body: JSON.stringify({ stepIndex: targetStep }),
+      });
+      await openConversation(activeId);
+      loadConversations({ silent: true });
+      if (draftText) {
+        const input = $('composer-input');
+        if (input) {
+          input.value = draftText;
+          input.style.height = 'auto';
+          input.style.height = `${Math.min(140, input.scrollHeight || 0)}px`;
+          syncComposerActionState();
+          input.focus?.();
+        }
+      }
+      const revertedCount = Array.isArray(res?.metadata?.revertedUris) ? res.metadata.revertedUris.length : 0;
+      showToast(revertedCount > 0 ? `已撤回并还原 ${revertedCount} 个文件` : '已撤回该条消息');
+    } catch (err) {
+      showToast(err.message || '撤回失败');
+    }
+  }
+
+  async function submitCommandAction(absIdx, approved) {
+    const step = state.steps[absIdx - state.baseOffset];
+    if (!step) return;
+    const trajId = state.activeSummary?.trajectoryId || state.activeId;
+    const src = stepSource(step, absIdx, trajId);
+    const key = approvalKey(step, absIdx, trajId);
+    state.respondedKeys.add(key);
+    streamCtrl.renderStream();
+    try {
+      await api(`/api/conversations/${encodeURIComponent(state.activeId)}/command-action`, {
+        method: 'POST',
+        body: JSON.stringify({
+          trajectoryId: src.trajectoryId,
+          stepIndex: src.stepIndex,
+          approved,
+        }),
+      });
+      showToast(approved ? '已批准执行' : '已拒绝命令');
+    } catch (err) {
+      state.respondedKeys.delete(key);
+      streamCtrl.renderStream();
+      showToast(err.message || '提交审批失败');
+    }
+  }
+
+  async function submitFilePermission(absIdx, mode, isGeneric) {
+    const step = state.steps[absIdx - state.baseOffset];
+    if (!step) return;
+    const fpr = getFilePermissionRequest(step);
+    if (!fpr) return;
+    const trajId = state.activeSummary?.trajectoryId || state.activeId;
+    const src = stepSource(step, absIdx, trajId);
+    const key = approvalKey(step, absIdx, trajId);
+    state.respondedKeys.add(key);
+    streamCtrl.renderStream();
+    try {
+      if (isGeneric) {
+        await api(`/api/conversations/${encodeURIComponent(state.activeId)}/command-action`, {
+          method: 'POST',
+          body: JSON.stringify({
+            trajectoryId: src.trajectoryId,
+            stepIndex: src.stepIndex,
+            approved: mode !== 'deny',
+          }),
+        });
+      } else {
+        const allow = mode !== 'deny';
+        const scope = mode === 'conv' ? 2 : mode === 'once' ? 1 : 0;
+        await api(`/api/conversations/${encodeURIComponent(state.activeId)}/file-permission`, {
+          method: 'POST',
+          body: JSON.stringify({
+            trajectoryId: src.trajectoryId,
+            stepIndex: src.stepIndex,
+            allow,
+            scope,
+            absolutePathUri: fpr.absolutePathUri,
+          }),
+        });
+      }
+      showToast(mode === 'deny' ? '已拒绝访问' : '已允许文件访问');
+    } catch (err) {
+      state.respondedKeys.delete(key);
+      streamCtrl.renderStream();
+      showToast(err.message || '提交文件权限失败');
+    }
+  }
+
+  async function submitAskQuestion(absIdx, cancelled) {
+    const step = state.steps[absIdx - state.baseOffset];
+    if (!step) return;
+    const ask = getAskQuestionRequest(step);
+    if (!ask) return;
+    const trajId = state.activeSummary?.trajectoryId || state.activeId;
+    const src = stepSource(step, absIdx, trajId);
+    const key = approvalKey(step, absIdx, trajId);
+    const drafts = streamCtrl.ensureAskDraft(key, ask.questions || []);
+    const responses = (ask.questions || []).map((q, qi) => ({
+      question: q.question,
+      options: q.options,
+      isMultiSelect: q.isMultiSelect,
+      selectedOptionIds: cancelled ? [] : [...drafts[qi].selected],
+      writeInResponse: cancelled ? '' : drafts[qi].writeIn.trim(),
+      skipped: cancelled,
+    }));
+
+    state.respondedKeys.add(key);
+    streamCtrl.renderStream();
+    try {
+      await api(`/api/conversations/${encodeURIComponent(state.activeId)}/ask-question`, {
+        method: 'POST',
+        body: JSON.stringify({
+          trajectoryId: src.trajectoryId,
+          stepIndex: src.stepIndex,
+          responses,
+          cancelled,
+        }),
+      });
+      showToast(cancelled ? '已跳过提问' : '已提交回答');
+    } catch (err) {
+      state.respondedKeys.delete(key);
+      streamCtrl.renderStream();
+      showToast(err.message || '提交回答失败');
+    }
+  }
+
+  function flashCopyFeedback(btn) {
+    if (!btn) return;
+    const prev = btn.innerHTML;
+    btn.classList.add('copied');
+    btn.innerHTML = SVG_ICONS.check;
+    setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.innerHTML = prev;
+    }, 1500);
+  }
+
+  function startNewDraftConversation(workspaceUri = '', workspaceName = '') {
+    state.gen += 1;
+    closeWs();
+    modelCtrl.closeModelPopover();
+    ctxCtrl.close();
+
+    state.activeId = '';
+    state.activeSummary = null;
+    state.steps = [];
+    state.baseOffset = 0;
+    state.endOffset = 0;
+    state.hasMore = false;
+    state.wsRunning = false;
+    state.wsStatusKnown = false;
+    state.optimisticMsgs = [];
+    state.expandedKeys.clear();
+    state.manualClosedKeys.clear();
+    state.rawTextByKey.clear();
+    state.stickBottom = true;
+
+    if (workspaceUri || workspaceName) {
+      wsPickerCtrl.selectByUriOrName(workspaceUri, workspaceName);
+    } else {
+      wsPickerCtrl.select('');
+    }
+
+    $('view-app').classList.add('in-chat');
+    $('ws-banner')?.classList.add('hidden');
+    $('btn-jump-bottom')?.classList.add('hidden');
+    $('chat-stream')?.classList.add('hidden');
+    $('draft-canvas')?.classList.remove('hidden');
+    setStatusDot('ws-pill', 'ok', '就绪');
+    renderConversationList();
+    renderChatHeader();
+    $('composer-input')?.focus();
+  }
+
+  // ---- DOM Events ----
+  const toggleTheme = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(THEME_KEY, next);
+    applyTheme(next);
+  };
+  $('btn-theme')?.addEventListener('click', toggleTheme);
+  $('btn-chat-theme')?.addEventListener('click', toggleTheme);
+
+  $('btn-refresh-list')?.addEventListener('click', () => {
+    loadHealth();
+    loadConversations();
+    showToast('已刷新');
+  });
+
+  $('btn-logout')?.addEventListener('click', async () => {
+    const ok = await openConfirmDialog({
+      title: '断开配对',
+      message: '确定断开当前手机配对吗？下次需要重新扫码或输入配对码。',
+      confirmText: '断开',
+      cancelText: '取消',
+      danger: true,
+    });
+    if (!ok) return;
+    await fetch('/__aglr/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    location.replace('/__aglr/pair');
+  });
+
+  $('conv-search')?.addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderConversationList();
+  });
+
+  document.querySelector('.filter-bar')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    document.querySelectorAll('.filter-bar .chip').forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    state.filter = chip.dataset.filter;
+    renderConversationList();
+  });
+
+  $('conv-list')?.addEventListener('click', async (e) => {
+    const grpNew = e.target.closest('[data-group-new-uri]');
+    if (grpNew) {
+      e.stopPropagation();
+      startNewDraftConversation(grpNew.dataset.groupNewUri || '', grpNew.dataset.groupNewName || '');
+      return;
+    }
+    const grpToggle = e.target.closest('[data-group-toggle]');
+    if (grpToggle) {
+      const name = grpToggle.dataset.groupToggle;
+      if (state.collapsedGroups.has(name)) state.collapsedGroups.delete(name);
+      else state.collapsedGroups.add(name);
+      saveCollapsedGroups(state.collapsedGroups);
+      renderConversationList();
+      return;
+    }
+    const grpMore = e.target.closest('[data-group-more]');
+    if (grpMore) {
+      const name = grpMore.dataset.groupMore;
+      const cur = state.groupLimits.get(name) || GROUP_PREVIEW_COUNT;
+      state.groupLimits.set(name, cur + GROUP_EXPAND_STEP);
+      renderConversationList();
+      return;
+    }
+    const grpLess = e.target.closest('[data-group-less]');
+    if (grpLess) {
+      state.groupLimits.delete(grpLess.dataset.groupLess);
+      renderConversationList();
+      return;
+    }
+    const groupsMore = e.target.closest('[data-groups-more]');
+    if (groupsMore) {
+      state.showAllGroups = groupsMore.dataset.groupsMore === '1';
+      renderConversationList();
+      return;
+    }
+    const delBtn = e.target.closest('[data-del-id]');
+    if (delBtn) {
+      e.stopPropagation();
+      const id = delBtn.dataset.delId;
+      const conv = state.conversations.find((c) => c.id === id);
+      const convTitle = (conv?.summary?.summary || '').trim();
+      const message = convTitle
+        ? `确定删除会话「${convTitle}」吗？删除后无法恢复。`
+        : '确定删除该会话吗？删除后无法恢复。';
+      const ok = await openConfirmDialog({
+        title: '删除会话',
+        message,
+        confirmText: '删除',
+        cancelText: '取消',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (state.activeId === id) {
+          closeWs();
+          state.activeId = '';
+          state.activeSummary = null;
+          $('chat-stream')?.classList.add('hidden');
+          $('draft-canvas')?.classList.remove('hidden');
+          $('view-app').classList.remove('in-chat');
+          renderChatHeader();
+        }
+        loadConversations({ silent: true });
+        showToast('已删除会话');
+      } catch (err) {
+        showToast(err.message || '删除失败');
+      }
+      return;
+    }
+    const item = e.target.closest('[data-conv-id]');
+    if (item) openConversation(item.dataset.convId);
+  });
+
+  $('btn-back')?.addEventListener('click', () => {
+    $('view-app').classList.remove('in-chat');
+  });
+
+  $('btn-stop')?.addEventListener('click', stopActiveConversation);
+  $('btn-composer-stop')?.addEventListener('click', stopActiveConversation);
+
+  $('btn-jump-approval')?.addEventListener('click', () => {
+    const target = $('chat-stream').querySelector('[data-approval-waiting="1"]');
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
+  $('btn-jump-bottom')?.addEventListener('click', () => {
+    const el = $('chat-stream');
+    state.stickBottom = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    $('btn-jump-bottom').classList.add('hidden');
+  });
+
+  $('chat-stream')?.addEventListener('scroll', () => {
+    const el = $('chat-stream');
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+    state.stickBottom = nearBottom;
+    $('btn-jump-bottom').classList.toggle('hidden', nearBottom);
+  });
+
+  $('chat-stream')?.addEventListener('input', (e) => {
+    const wi = e.target.closest('[data-ask-writein]');
+    if (!wi) return;
+    const key = wi.dataset.askWritein;
+    const qi = Number(wi.dataset.qIdx);
+    const d = state.askDrafts.get(key);
+    if (d && d[qi]) d[qi].writeIn = wi.value;
+  });
+
+  function openLightbox(src) {
+    if (!src) return;
+    const lb = $('lightbox');
+    const lbImg = $('lightbox-img');
+    if (lb && lbImg) {
+      lbImg.setAttribute('src', src);
+      lb.classList.remove('hidden');
+    }
+  }
+
+  function closeLightbox() {
+    $('lightbox')?.classList.add('hidden');
+  }
+
+  // Fallback to inline LS thumbnail if a local /api/media file fails to load
+  $('chat-stream')?.addEventListener(
+    'error',
+    (e) => {
+      const target = e.target;
+      if (!target || target.tagName !== 'IMG') return;
+      const fallback = target.dataset?.fallbackSrc;
+      if (fallback && target.getAttribute('src') !== fallback) {
+        delete target.dataset.fallbackSrc;
+        target.dataset.fullSrc = fallback;
+        target.setAttribute('src', fallback);
+        return;
+      }
+      target.classList?.add('img-broken');
+    },
+    true
+  );
+
+  $('chat-stream')?.addEventListener('click', (e) => {
+    if (e.target.closest('#btn-load-older')) {
+      loadOlderSteps();
+      return;
+    }
+    const summaryEl = e.target.closest('summary');
+    if (summaryEl && !e.target.closest('button, a, input')) {
+      const det = summaryEl.parentElement;
+      const dKey = det?.dataset?.detailKey;
+      if (dKey) {
+        if (!det.open) state.expandedKeys.add(dKey);
+        else state.expandedKeys.delete(dKey);
+      }
+      return;
+    }
+    const tog = e.target.closest('[data-toggle-key]');
+    if (tog) {
+      const k = tog.dataset.toggleKey;
+      if (state.expandedKeys.has(k)) state.expandedKeys.delete(k);
+      else state.expandedKeys.add(k);
+      streamCtrl.renderStream();
+      return;
+    }
+    const cmdBtn = e.target.closest('[data-cmd-action]');
+    if (cmdBtn) {
+      submitCommandAction(Number(cmdBtn.dataset.absIdx), cmdBtn.dataset.cmdAction === '1');
+      return;
+    }
+    const fpBtn = e.target.closest('[data-file-perm]');
+    if (fpBtn) {
+      submitFilePermission(Number(fpBtn.dataset.absIdx), fpBtn.dataset.filePerm, fpBtn.dataset.generic === '1');
+      return;
+    }
+    const gpBtn = e.target.closest('[data-gen-perm]');
+    if (gpBtn) {
+      submitCommandAction(Number(gpBtn.dataset.absIdx), gpBtn.dataset.genPerm === '1');
+      return;
+    }
+    const askOpt = e.target.closest('[data-ask-key]');
+    if (askOpt) {
+      const key = askOpt.dataset.askKey;
+      const qi = Number(askOpt.dataset.qIdx);
+      const oid = askOpt.dataset.optId;
+      const multi = askOpt.dataset.multi === '1';
+      const d = state.askDrafts.get(key);
+      if (d && d[qi]) {
+        if (multi) {
+          if (d[qi].selected.has(oid)) d[qi].selected.delete(oid);
+          else d[qi].selected.add(oid);
+        } else {
+          d[qi].selected.clear();
+          d[qi].selected.add(oid);
+        }
+        streamCtrl.renderStream();
+      }
+      return;
+    }
+    const askSub = e.target.closest('[data-ask-submit]');
+    if (askSub) {
+      submitAskQuestion(Number(askSub.dataset.absIdx), askSub.dataset.askSubmit === 'cancel');
+      return;
+    }
+    const forkBtn = e.target.closest('[data-fork-step]');
+    if (forkBtn) {
+      handleForkConversation(Number(forkBtn.dataset.forkStep));
+      return;
+    }
+    const fbBtn = e.target.closest('[data-feedback-dir]');
+    if (fbBtn) {
+      handleMessageFeedback(Number(fbBtn.dataset.absIdx), fbBtn.dataset.feedbackDir, fbBtn.dataset.messageId || '');
+      return;
+    }
+    const undoBtn = e.target.closest('[data-undo-step]');
+    if (undoBtn) {
+      if (undoBtn.disabled) {
+        showToast('任务运行中，请先停止再撤回');
+        return;
+      }
+      const copyKey = undoBtn.dataset.undoCopyKey || '';
+      const draftText = copyKey ? state.rawTextByKey.get(copyKey) || '' : '';
+      handleUndoMessage(Number(undoBtn.dataset.undoStep), draftText);
+      return;
+    }
+    const img = e.target.closest('.msg-media img, .md-img');
+    if (img) {
+      const src = img.dataset?.fullSrc || img.getAttribute('src');
+      if (src) openLightbox(src);
+    }
+  });
+
+  $('confirm-dialog')?.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-confirm-action]');
+    if (!act) return;
+    closeConfirmDialog(act.dataset.confirmAction === 'confirm');
+  });
+
+  $('lightbox')?.addEventListener('click', (e) => {
+    if (e.target === $('lightbox') || e.target.closest('#btn-lightbox-close')) {
+      closeLightbox();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (confirmResolver) {
+      closeConfirmDialog(false);
+      return;
+    }
+    if (!$('lightbox')?.classList.contains('hidden')) {
+      closeLightbox();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const closeBtn = e.target.closest('[data-close-modal]');
+    if (closeBtn) {
+      if (closeBtn.dataset.closeModal === 'modal-new') wsPickerCtrl.close();
+      $(closeBtn.dataset.closeModal)?.classList.add('hidden');
+    }
+
+    const copyBtn = e.target.closest('[data-copy-code]');
+    if (copyBtn) {
+      const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || '';
+      navigator.clipboard
+        ?.writeText(code)
+        .then(() => {
+          flashCopyFeedback(copyBtn);
+          showToast('代码已复制');
+        })
+        .catch(() => showToast('复制失败'));
+      return;
+    }
+
+    const copyRawBtn = e.target.closest('[data-copy-raw]');
+    if (copyRawBtn) {
+      const raw = state.rawTextByKey.get(copyRawBtn.dataset.copyRaw) || '';
+      navigator.clipboard
+        ?.writeText(raw)
+        .then(() => {
+          flashCopyFeedback(copyRawBtn);
+          showToast('已复制到剪贴板');
+        })
+        .catch(() => showToast('复制失败'));
+    }
+
+    if (state.modelMenuOpen && !e.target.closest('#model-popover') && !e.target.closest('.model-split-trigger')) {
+      modelCtrl.closeModelPopover();
+    }
+    if (state.workspaceMenuOpen && !e.target.closest('#ws-picker')) {
+      wsPickerCtrl.close();
+    }
+    if (state.contextMenuOpen && !e.target.closest('#context-popover') && !e.target.closest('#btn-add-context')) {
+      ctxCtrl.close();
+    }
+  });
+
+  $('btn-add-context')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ctxCtrl.toggle();
+  });
+
+  $('context-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target.closest('[data-ctx-close]')) {
+      // Allow native <label for="..."> to trigger file input, then close menu
+      setTimeout(() => ctxCtrl.close(), 0);
+      return;
+    }
+    if (e.target.closest('[data-ctx-back]')) {
+      state.contextMenuView = 'root';
+      ctxCtrl.renderPopover();
+      return;
+    }
+    const ins = e.target.closest('[data-ctx-insert]');
+    if (ins) {
+      ctxCtrl.close();
+      ctxCtrl.insertTextAtCursor(ins.dataset.ctxInsert);
+      return;
+    }
+    const act = e.target.closest('[data-ctx-action]');
+    if (act) ctxCtrl.handlePopoverAction(act.dataset.ctxAction);
+  });
+
+  $('btn-add-image')?.addEventListener('click', () => {
+    ctxCtrl.close();
+    modelCtrl.closeModelPopover();
+  });
+
+  $('context-image-input')?.addEventListener('change', (e) => {
+    ctxCtrl.addFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  $('context-file-input')?.addEventListener('change', (e) => {
+    ctxCtrl.addFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  $('composer-attachments')?.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-remove-att]');
+    if (rm) {
+      ctxCtrl.removeAttachment(rm.dataset.removeAtt);
+      return;
+    }
+    const previewImg = e.target.closest('.att-thumb img');
+    if (previewImg) {
+      const src = previewImg.dataset?.previewSrc || previewImg.getAttribute('src');
+      if (src) openLightbox(src);
+    }
+  });
+
+  const sendFormEl = $('send-form');
+  sendFormEl?.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      sendFormEl.classList.add('drag-over');
+    }
+  });
+  sendFormEl?.addEventListener('dragleave', (e) => {
+    if (!sendFormEl.contains?.(e.relatedTarget)) {
+      sendFormEl.classList.remove('drag-over');
+    }
+  });
+  sendFormEl?.addEventListener('drop', (e) => {
+    sendFormEl.classList.remove('drag-over');
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      ctxCtrl.addFiles(e.dataTransfer.files);
+    }
+  });
+
+  $('btn-workspace-picker')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    wsPickerCtrl.toggle();
+  });
+
+  $('ws-picker-search')?.addEventListener('input', (e) => {
+    state.workspaceSearch = e.target.value;
+    wsPickerCtrl.renderPopover();
+  });
+
+  $('workspace-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const row = e.target.closest('[data-pick-ws]');
+    if (row) wsPickerCtrl.select(row.dataset.pickWs);
+  });
+
+  $('btn-new-conv')?.addEventListener('click', () => startNewDraftConversation());
+
+  $('btn-model-picker')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ctxCtrl.close();
+    if (state.modelMenuOpen && state.modelMenuPath.length === 0) {
+      modelCtrl.closeModelPopover();
+    } else {
+      modelCtrl.openModelPopover([]);
+    }
+  });
+
+  $('btn-effort-picker')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ctxCtrl.close();
+    const tree = buildModelTree(state.models, state.modelSorts, state.groupedModels);
+    const trail = findModelTrail(tree, state.selectedModel);
+    if (!trail || trail.length < 2) return;
+    const parentPath = trail.slice(0, -1).map((n) => n.key);
+    const samePath =
+      state.modelMenuOpen &&
+      state.modelMenuView === 'models' &&
+      state.modelMenuPath.length === parentPath.length &&
+      state.modelMenuPath.every((seg, i) => seg === parentPath[i]);
+    if (samePath) modelCtrl.closeModelPopover();
+    else modelCtrl.openModelPopover(parentPath);
+  });
+
+  $('model-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target.closest('[data-qp-refresh]')) {
+      modelCtrl.loadModels();
+      modelCtrl.loadQuota();
+      showToast('正在刷新额度…');
+      return;
+    }
+    if (e.target.closest('[data-mp-open-usage]')) {
+      modelCtrl.openUsageView();
+      return;
+    }
+    if (e.target.closest('[data-mp-back]')) {
+      if (state.modelMenuView === 'usage') {
+        state.modelMenuView = 'models';
+      } else {
+        state.modelMenuPath = state.modelMenuPath.slice(0, -1);
+      }
+      modelCtrl.renderModelPicker();
+      return;
+    }
+    const openSeg = e.target.closest('[data-open-segment]');
+    if (openSeg) {
+      state.modelMenuPath = state.modelMenuPath.concat(openSeg.dataset.openSegment);
+      modelCtrl.renderModelPicker();
+      return;
+    }
+    const pick = e.target.closest('[data-pick-model]');
+    if (pick) modelCtrl.selectModel(pick.dataset.pickModel);
+  });
+
+  const compInput = $('composer-input');
+  compInput?.addEventListener('input', () => {
+    compInput.style.height = 'auto';
+    compInput.style.height = `${Math.min(140, compInput.scrollHeight)}px`;
+    syncComposerActionState();
+  });
+  compInput?.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items
+      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length) {
+      e.preventDefault();
+      ctxCtrl.addFiles(imgFiles);
+    }
+  });
+  compInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      handleSend();
+    }
+  });
+  $('send-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    handleSend();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      loadHealth();
+      modelCtrl.loadModels();
+      loadConversations({ silent: true });
+      if (state.activeId && !state.wsConnected) {
+        state.reconnectDelay = 300;
+        connectWs(state.activeId, state.endOffset, state.gen);
+      }
+    }
+  });
+  window.addEventListener('online', () => {
+    if (state.activeId && !state.wsConnected) {
+      state.reconnectDelay = 300;
+      connectWs(state.activeId, state.endOffset, state.gen);
+    }
+  });
+
+  // Boot
+  syncComposerActionState();
+  loadHealth();
+  modelCtrl.loadModels();
+  modelCtrl.loadQuota();
+  loadWorkspaces();
+  loadConversations();
+  setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      loadConversations({ silent: true });
+      loadHealth();
+    }
+  }, 8000);
+})();

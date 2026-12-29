@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-remote-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "In-app Antigravity Sidecar plugin for ultra-low-latency LAN mobile remote control with QR code pairing.",
+  "scripts": {
+    "dev": "node plugin/sidecars/remote_hub/main.mjs",
+    "test": "node tests/run_tests.mjs",
+    "install-plugin": "bash install.sh"
+  }
+}

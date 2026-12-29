@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b0f17" id="meta-theme-color">
+  <title>Antigravity LAN Remote</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/mobile.css">
+</head>
+<body>
+  <!-- Pairing Screen -->
+  <main id="view-pair" class="pair-screen hidden">
+    <div class="pair-card">
+      <div class="pair-logo">
+        <img src="/icon.svg" alt="" width="52" height="52">
+      </div>
+      <h1>Antigravity LAN Remote</h1>
+      <p class="pair-sub" id="pair-status-text">请输入电脑端 LAN Remote 面板上的 6 位配对码，或直接用相机扫描二维码。</p>
+      <form id="pair-form" class="pair-form" autocomplete="off">
+        <input
+          id="pair-pin-input"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9 ]*"
+          maxlength="7"
+          placeholder="输入 6 位配对码"
+          aria-label="6 位配对码"
+          required
+        >
+        <button type="submit" class="btn-primary full" id="pair-submit-btn">配对连接</button>
+      </form>
+      <div id="pair-error" class="pair-error hidden" role="alert"></div>
+      <div class="pair-tip">纯局域网点对点直连 · 不经过任何云端中转服务器</div>
+    </div>
+  </main>
+
+  <!-- Main Authenticated App Shell -->
+  <div id="view-app" class="app-shell hidden">
+    <!-- Left / Home: Conversations List -->
+    <aside class="sidebar" id="sidebar">
+      <header class="bar sidebar-bar">
+        <div class="bar-title-group">
+          <img src="/icon.svg" alt="" width="24" height="24" class="mini-logo">
+          <span class="bar-title">反重力会话</span>
+          <span class="rtt-pill" id="rtt-pill-list" title="局域网实时往返延迟">
+            <span class="dot"></span><span class="rtt-text">连接中</span>
+          </span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" class="icon-btn" id="btn-theme" title="切换深浅色主题" aria-label="切换主题">◐</button>
+          <button type="button" class="icon-btn" id="btn-refresh-list" title="刷新会话列表" aria-label="刷新">↻</button>
+          <button type="button" class="icon-btn" id="btn-logout" title="断开配对" aria-label="退出">⎋</button>
+        </div>
+      </header>
+
+      <div class="search-wrap">
+        <input id="conv-search" type="search" placeholder="搜索会话标题或内容…" autocomplete="off">
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="筛选会话">
+        <button type="button" class="chip active" data-filter="all">全部</button>
+        <button type="button" class="chip" data-filter="running">运行中</button>
+        <button type="button" class="chip" data-filter="starred">置顶/星标</button>
+        <button type="button" class="chip" data-filter="archived">已归档</button>
+      </div>
+
+      <div id="conv-list" class="conv-list" role="list">
+        <div class="list-empty">正在加载桌面会话…</div>
+      </div>
+
+      <button type="button" class="fab" id="btn-new-conv" aria-label="新建桌面会话">
+        <span>＋</span> 新建任务
+      </button>
+    </aside>
+
+    <!-- Right / Detail: Active Conversation Stream -->
+    <section class="chat-pane" id="chat-pane">
+      <header class="bar chat-bar">
+        <button type="button" class="icon-btn mobile-only" id="btn-back" aria-label="返回会话列表">←</button>
+        <div class="chat-head-info">
+          <div class="chat-title-row">
+            <span class="run-dot hidden" id="chat-run-dot"></span>
+            <h2 id="chat-title" class="chat-title">选择一个会话</h2>
+          </div>
+          <div class="chat-sub-row">
+            <span class="rtt-pill sm" id="rtt-pill-chat"><span class="dot"></span><span class="rtt-text">LAN</span></span>
+            <span id="chat-meta" class="chat-meta"></span>
+          </div>
+        </div>
+        <div class="bar-actions">
+          <button type="button" class="pill-btn hidden" id="btn-open-desktop" title="在电脑 Antigravity 中切到此会话">电脑打开</button>
+          <button type="button" class="pill-btn" id="btn-tab-toggle" data-tab="chat">产物 <span id="artifact-count">0</span></button>
+        </div>
+      </header>
+
+      <!-- Reconnect notice banner (auto-clears on reconnect, never requires manual refresh) -->
+      <div id="ws-banner" class="ws-banner hidden" role="status">
+        局域网正在自动重连并续传最新内容…
+      </div>
+
+      <!-- Stream Content -->
+      <div id="chat-stream" class="chat-stream">
+        <div class="empty-chat">
+          <div class="empty-icon">⚡</div>
+          <p>在左侧选择任意桌面会话即可实时查看进度，或点「新建任务」直接驱动电脑上的反重力 App。</p>
+        </div>
+      </div>
+
+      <!-- Artifacts Panel -->
+      <div id="artifacts-view" class="artifacts-view hidden">
+        <div id="artifacts-list" class="artifacts-list"></div>
+        <div id="artifact-preview" class="artifact-preview hidden">
+          <div class="artifact-preview-bar">
+            <button type="button" class="pill-btn" id="btn-artifact-back">← 返回产物列表</button>
+            <span id="artifact-preview-title" class="artifact-preview-title"></span>
+          </div>
+          <div id="artifact-preview-body" class="artifact-preview-body md"></div>
+        </div>
+      </div>
+
+      <button type="button" class="jump-btn hidden" id="btn-jump-bottom">↓ 回到底部</button>
+
+      <!-- Smart Composer -->
+      <footer class="composer" id="composer">
+        <div class="composer-bar" id="composer-status-bar">
+          <span class="mode-tag" id="send-mode-tag">选择会话后可发送</span>
+          <button type="button" class="inline-action hidden" id="btn-switch-and-chat">切桌面到此会话</button>
+          <button type="button" class="inline-action hidden" id="btn-new-in-project">同项目新建会话</button>
+        </div>
+        <form id="send-form" class="composer-form">
+          <textarea
+            id="composer-input"
+            rows="1"
+            placeholder="输入指令发送给反重力…"
+            enterkeyhint="send"
+          ></textarea>
+          <button type="submit" class="send-btn" id="btn-send" aria-label="发送">↑</button>
+        </form>
+      </footer>
+    </section>
+  </div>
+
+  <!-- New Conversation Modal Sheet -->
+  <div id="modal-new" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-new-title">
+    <div class="modal-backdrop" data-close-modal="modal-new"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3 id="modal-new-title">新建桌面 App 会话</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-new" aria-label="关闭">✕</button>
+      </div>
+      <form id="new-conv-form" class="modal-body">
+        <label class="mfield">
+          <span>目标项目</span>
+          <select id="new-conv-project">
+            <option value="">默认桌面工作区</option>
+          </select>
+        </label>
+        <div class="mfield-row">
+          <label class="mfield">
+            <span>模型档位</span>
+            <select id="new-conv-model">
+              <option value="pro">Pro (推荐)</option>
+              <option value="flash">Flash (快速)</option>
+              <option value="flash_lite">Flash Lite (轻量)</option>
+            </select>
+          </label>
+          <label class="mfield">
+            <span>标题（可选）</span>
+            <input id="new-conv-title" type="text" placeholder="留空自动生成">
+          </label>
+        </div>
+        <label class="mfield">
+          <span>任务指令</span>
+          <textarea id="new-conv-prompt" rows="4" placeholder="描述你想让电脑端反重力执行的任务…" required></textarea>
+        </label>
+        <button type="submit" class="btn-primary full" id="btn-create-submit">在电脑端启动任务</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Conversation Actions Modal -->
+  <div id="modal-actions" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modal-actions"></div>
+    <div class="modal-sheet compact">
+      <div class="modal-head">
+        <h3 id="modal-actions-title">会话操作</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-actions" aria-label="关闭">✕</button>
+      </div>
+      <div class="action-sheet-list" id="modal-actions-body"></div>
+    </div>
+  </div>
+
+  <!-- Lightbox for Images -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <img id="lightbox-img" alt="预览图片">
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/markdown.js"></script>
+  <script src="/mobile.js"></script>
+</body>
+</html>

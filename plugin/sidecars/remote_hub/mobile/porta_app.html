@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#ffffff" id="meta-theme-color">
+  <title>Antigravity LAN · 实时远控</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/css/porta_base.css">
+  <link rel="stylesheet" href="/css/porta_stream.css">
+  <link rel="stylesheet" href="/css/porta_cards.css">
+  <link rel="stylesheet" href="/css/porta_composer.css">
+</head>
+<body>
+  <div id="view-app" class="app-shell">
+    <!-- Sidebar / Conversation List -->
+    <aside class="sidebar" id="sidebar">
+      <header class="bar sidebar-bar">
+        <div class="bar-title-group">
+          <span class="brand-spark" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
+              <defs>
+                <linearGradient id="aglr-brand-g" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#4285F4"/>
+                  <stop offset="36%" stop-color="#9B72CB"/>
+                  <stop offset="68%" stop-color="#D96570"/>
+                  <stop offset="100%" stop-color="#F2A600"/>
+                </linearGradient>
+              </defs>
+              <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-brand-g)"/>
+            </svg>
+          </span>
+          <span class="bar-title">Antigravity</span>
+          <span class="status-dot-wrap connecting" id="health-pill" title="连接中">
+            <span class="dot"></span>
+          </span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" class="icon-btn" id="btn-theme" title="切换深浅色主题" aria-label="切换主题">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15.6 12.6A6.5 6.5 0 0 1 7.4 4.4a6.5 6.5 0 1 0 8.2 8.2z"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-refresh-list" title="刷新会话列表" aria-label="刷新">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16.2 10a6.2 6.2 0 1 1-1.6-4.15"/>
+              <path d="M16.2 3.8v2.8h-2.8"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-logout" title="断开配对" aria-label="断开配对">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7.5 16.5H4.8a1.3 1.3 0 0 1-1.3-1.3V4.8a1.3 1.3 0 0 1 1.3-1.3h2.7"/>
+              <path d="M13 13.5L16.5 10 13 6.5"/>
+              <path d="M16.5 10H8"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="search-wrap">
+        <div class="search-field">
+          <svg class="search-ic" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.4"/>
+            <path d="M10.4 10.4L13.6 13.6"/>
+          </svg>
+          <input id="conv-search" type="search" placeholder="搜索会话或项目…" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="筛选会话">
+        <button type="button" class="chip active" data-filter="all">全部</button>
+        <button type="button" class="chip" data-filter="running">运行中</button>
+      </div>
+
+      <div id="conv-list" class="conv-list" role="list">
+        <div class="list-empty">正在加载会话…</div>
+      </div>
+
+      <button type="button" class="fab" id="btn-new-conv" aria-label="新建会话">
+        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M10 4.5v11M4.5 10h11"/>
+        </svg>
+        <span>新建会话</span>
+      </button>
+    </aside>
+
+    <!-- Chat Pane -->
+    <section class="chat-pane" id="chat-pane">
+      <header class="bar chat-bar">
+        <button type="button" class="icon-btn mobile-only" id="btn-back" aria-label="返回会话列表">
+          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15.8 10H4.2"/>
+            <path d="M9.2 5L4.2 10l5 5"/>
+          </svg>
+        </button>
+        <div class="chat-head-info">
+          <span class="run-dot hidden" id="chat-run-dot"></span>
+          <h2 id="chat-title" class="chat-title">新会话</h2>
+          <span class="status-dot-wrap sm connecting" id="ws-pill" title="未连接"><span class="dot"></span></span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" class="pill-btn waiting-pill hidden" id="btn-jump-approval">待审批</button>
+          <button type="button" class="pill-btn stop-btn hidden" id="btn-stop" title="停止生成">停止</button>
+          <button type="button" class="icon-btn" id="btn-chat-theme" title="切换深浅色主题" aria-label="切换主题">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15.6 12.6A6.5 6.5 0 0 1 7.4 4.4a6.5 6.5 0 1 0 8.2 8.2z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Desktop-parity New Conversation Draft Canvas (no modal popup) -->
+      <div id="draft-canvas" class="draft-canvas">
+        <div class="draft-hero">
+          <div class="draft-spark" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="30" height="30" fill="none">
+              <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-brand-g)"/>
+            </svg>
+          </div>
+          <h3 class="draft-title">开始新会话</h3>
+          <input type="hidden" id="new-conv-workspace" value="">
+          <div class="ws-picker draft-ws-picker" id="ws-picker">
+            <button type="button" id="btn-workspace-picker" class="ws-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="ws-trigger-ic" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h3l1.4 1.6h4.8a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2z"/>
+                </svg>
+              </span>
+              <span class="ws-trigger-stack">
+                <span id="ws-trigger-label" class="ws-trigger-label">No project</span>
+                <span id="ws-trigger-path" class="ws-trigger-path hidden"></span>
+              </span>
+              <span class="ws-trigger-caret" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4.2 6.2L8 10l3.8-3.8"/>
+                </svg>
+              </span>
+            </button>
+            <div id="workspace-popover" class="ws-popover hidden" role="listbox" aria-label="选择目标工作区">
+              <div id="ws-picker-search-wrap" class="ws-popover-search hidden">
+                <input id="ws-picker-search" type="search" placeholder="搜索工作区…" autocomplete="off">
+              </div>
+              <div id="workspace-popover-list" class="ws-popover-list"></div>
+            </div>
+          </div>
+          <p class="draft-hint">工作区可选（默认 No project），在下方选择模型或附加文件，发送首条消息即开始执行。</p>
+        </div>
+      </div>
+
+      <div id="chat-stream" class="chat-stream hidden"></div>
+
+      <button type="button" class="jump-btn hidden" id="btn-jump-bottom" aria-label="回到底部">↓ 回到底部</button>
+
+      <!-- Official Remote Control floating warning card (shown above composer on disconnect) -->
+      <div id="ws-banner" class="ws-banner hidden" role="status">
+        <span class="ws-banner-ic" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.62 3.45L2.18 14.6a1.6 1.6 0 0 0 1.38 2.4h12.88a1.6 1.6 0 0 0 1.38-2.4L11.38 3.45a1.6 1.6 0 0 0-2.76 0z"/>
+            <path d="M10 8v3.6"/>
+            <circle cx="10" cy="14.2" r="0.65" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span class="ws-banner-txt">与桌面实例连接已断开，正在自动重连或请刷新页面。</span>
+      </div>
+
+      <!-- Official Remote Control Unified Floating Rounded Composer Card -->
+      <footer class="composer" id="composer">
+        <div id="context-popover" class="context-popover hidden" role="menu" aria-label="添加上下文">
+          <div id="context-popover-body" class="context-popover-body"></div>
+        </div>
+        <div id="model-popover" class="model-popover hidden" role="menu" aria-label="模型选择器">
+          <div id="model-popover-body" class="model-popover-body"></div>
+        </div>
+
+        <input type="file" id="context-image-input" class="sr-file-input" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+        <input type="file" id="context-file-input" class="sr-file-input" multiple tabindex="-1" aria-hidden="true">
+
+        <div class="composer-halo">
+          <form id="send-form" class="composer-card">
+            <div id="composer-attachments" class="composer-attachments hidden"></div>
+            <textarea
+              id="composer-input"
+              rows="1"
+              placeholder="Ask anything, @ to mention, / for actions"
+              enterkeyhint="send"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-tools-left">
+                <button type="button" class="composer-plus-btn" id="btn-add-context" title="添加上下文" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                    <path d="M10 4.5v11M4.5 10h11"/>
+                  </svg>
+                </button>
+                <label for="context-image-input" class="composer-plus-btn composer-image-btn" id="btn-add-image" title="添加图片" aria-label="添加图片">
+                  <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="2.8" width="13.6" height="12.4" rx="2.4"/>
+                    <circle cx="6.4" cy="6.8" r="1.15"/>
+                    <path d="M15.8 12.2l-3.4-3.4a1.1 1.1 0 0 0-1.55 0L4.8 14.8"/>
+                  </svg>
+                </label>
+                <div class="model-split-trigger">
+                  <button type="button" id="btn-model-picker" class="model-trigger" aria-haspopup="menu" aria-expanded="false">
+                    <span id="model-trigger-icon" class="composer-gspark" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
+                        <defs>
+                          <linearGradient id="aglr-comp-g" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#4285F4"/>
+                            <stop offset="36%" stop-color="#9B72CB"/>
+                            <stop offset="68%" stop-color="#D96570"/>
+                            <stop offset="100%" stop-color="#F2A600"/>
+                          </linearGradient>
+                        </defs>
+                        <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-comp-g)"/>
+                      </svg>
+                    </span>
+                    <span id="model-trigger-label" class="model-trigger-label">默认模型</span>
+                    <span class="model-caret model-only-caret" aria-hidden="true">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4.2 6.2L8 10l3.8-3.8"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <button type="button" id="btn-effort-picker" class="effort-trigger hidden" aria-haspopup="menu" aria-expanded="false" title="切换思考强度">
+                    <span id="effort-trigger-label">High</span>
+                    <span class="model-caret" aria-hidden="true">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4.2 6.2L8 10l3.8-3.8"/>
+                      </svg>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="composer-tools-right">
+                <button type="button" class="composer-action-btn is-stop hidden" id="btn-composer-stop" title="停止生成" aria-label="停止生成">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                    <rect x="2" y="2" width="12" height="12" rx="2.6"/>
+                  </svg>
+                </button>
+                <button type="submit" class="composer-action-btn is-send" id="btn-send" aria-label="发送">
+                  <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 14.2V3.8"/>
+                    <path d="M4.5 8.2L9 3.8l4.5 4.4"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- In-App Confirm Dialog -->
+  <div id="confirm-dialog" class="confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <div class="confirm-backdrop" data-confirm-action="cancel"></div>
+    <div class="confirm-card" role="document">
+      <h3 id="confirm-dialog-title" class="confirm-title">确认操作</h3>
+      <p id="confirm-dialog-message" class="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" class="confirm-btn cancel" id="confirm-btn-cancel" data-confirm-action="cancel">取消</button>
+        <button type="button" class="confirm-btn primary" id="confirm-btn-ok" data-confirm-action="confirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="图片预览">
+    <button type="button" class="lightbox-close" id="btn-lightbox-close" aria-label="关闭预览">
+      <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M5 5l10 10M15 5L5 15"/>
+      </svg>
+    </button>
+    <img id="lightbox-img" alt="预览图片">
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/markdown.js"></script>
+  <script src="/js/porta_icons.js"></script>
+  <script src="/js/porta_models.js"></script>
+  <script src="/js/porta_diff.js"></script>
+  <script src="/js/porta_sidebar.js"></script>
+  <script src="/js/porta_timeline.js"></script>
+  <script src="/js/porta_stream.js"></script>
+  <script src="/js/porta_context.js"></script>
+  <script src="/porta_app.js"></script>
+</body>
+</html>

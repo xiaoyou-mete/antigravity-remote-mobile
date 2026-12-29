@@ -1,0 +1,973 @@
+/**
+ * Frontend unit tests for streaming Markdown, WS delta overlap merging,
+ * live `plannerResponse.response` tokens, Desktop-parity turn `work_group`
+ * folding, bottom-of-turn `file_changes` LCS & full-file hunk diff collapsing,
+ * and sidebar conversation visibility & project grouping.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+import { loadPortaFrontendInVm, test } from './helpers.mjs';
+
+export async function runUiStreamTests() {
+  await test('Desktop-parity streaming Markdown & timeline blocks: nested list code fences, live response field, WS overlap merge & step grouping', () => {
+    const sandbox = loadPortaFrontendInVm();
+    const renderMarkdown = sandbox.window.renderMarkdown;
+    const {
+      mergeWsStepsDelta,
+      extractPlannerContent,
+      buildStreamBlocks,
+      computeLineDiff,
+      extractFileChangeFromStep,
+      isVisibleConversation,
+      groupConversations,
+    } = sandbox.window.__AGLR_STREAM_UTILS;
+
+    // 1. Official Remote Control screenshot scenario: ordered list with indented bash block inside item 2 + streaming item 3
+    const streamingListMd = [
+      '### 方法 1：在 Mac 上用 `tcpdump` 抓手机 IP 的包',
+      '',
+      '1. 先在手机的 Wi-Fi 详情里看一眼局域网 IP（比如 `192.168.1.50`）。',
+      '2. 在 Mac 终端里执行（`en0` 通常是 Wi-Fi 网卡）：',
+      '   ```bash',
+      '   sudo tcpdump -i en0 -n host 192.168.1.50',
+      '   ```',
+      '3. 然后在手机上**切换几个历史会话、或者发一条',
+    ].join('\n');
+    const html = renderMarkdown(streamingListMd, { streaming: true });
+    assert.equal((html.match(/<ol\b/g) || []).length, 1);
+    assert.equal((html.match(/<li\b/g) || []).length, 3);
+    assert.ok(html.includes('class="code-block"'));
+    assert.ok(html.includes('<span class="hl-k">sudo</span>'));
+    assert.ok(html.includes('<span class="hl-fl">-i</span>'));
+
+    const unclosedHtml = renderMarkdown(
+      '> [!NOTE] 查看 [porta_app.js](file:///Volumes/proj/porta_app.js#L10-L20)\n\n```js\nconst x = "<script>alert(1)</script>";',
+      { streaming: true }
+    );
+    assert.ok(unclosedHtml.includes('class="code-block is-streaming"'));
+    assert.ok(unclosedHtml.includes('class="md-alert note"'));
+    assert.ok(unclosedHtml.includes('class="md-file-chip"'));
+    assert.ok(unclosedHtml.includes(':10-20'));
+    assert.ok(!unclosedHtml.includes('<script>'));
+
+    // 2. WebSocket overlap merge when ACTIVE_OVERLAP (20) reaches earlier than baseOffset
+    const shortWindow = [{ id: 's105' }, { id: 's106' }, { id: 's107' }];
+    const overlapped = Array.from({ length: 18 }, (_, i) => ({ id: `s${90 + i}`, updated: true }));
+    const merged = mergeWsStepsDelta(shortWindow, 105, 108, 90, overlapped);
+    assert.equal(merged.applied, true);
+    assert.equal(merged.baseOffset, 90);
+    assert.equal(merged.endOffset, 108);
+    assert.equal(merged.steps.length, 18);
+    assert.equal(merged.steps[17].id, 's107');
+    assert.equal(merged.steps[17].updated, true);
+
+    // 3. plannerResponse.response live token streaming before modifiedResponse is finalized
+    const liveContent = extractPlannerContent(
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_GENERATING',
+        plannerResponse: {
+          response: '正在流式生成中…',
+          modifiedResponse: '',
+          thinking: '分析中',
+          thinkingDuration: '1.84s',
+        },
+      },
+      true
+    );
+    assert.equal(liveContent.body, '正在流式生成中…');
+    assert.equal(liveContent.duration, '1.8s');
+    assert.equal(liveContent.isGenerating, true);
+
+    // 4. Turn-level Desktop folding & bottom file_changes aggregation
+    const turnSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '优化流式渲染' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-28T13:00:00Z' },
+        plannerResponse: {
+          thinking: '先读取现有渲染逻辑',
+          thinkingDuration: '1.2s',
+          toolCalls: [
+            { name: 'update_focus', argumentsJson: JSON.stringify({ focus: 'Inspecting streaming renderer' }) },
+            {
+              name: 'update_steps',
+              argumentsJson: JSON.stringify({
+                steps: [
+                  { title: '升级 Markdown 渲染', status: 'done' },
+                  { title: '增量 DOM 更新', status: 'in_progress' },
+                ],
+              }),
+            },
+          ],
+        },
+      },
+      { type: 'CORTEX_STEP_TYPE_VIEW_FILE', viewFile: { absolutePathUri: 'file:///proj/porta_app.js', startLine: 1, endLine: 200 } },
+      {
+        type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+        codeAction: {
+          description: '第一处修改',
+          actionResult: {
+            edit: {
+              absoluteUri: 'file:///proj/porta_app.js',
+              diff: {
+                unifiedDiff: {
+                  lines: [
+                    { type: 'UNIFIED_DIFF_LINE_TYPE_INSERT', text: 'const a = 1;' },
+                    { type: 'UNIFIED_DIFF_LINE_TYPE_DELETE', text: 'var a = 0;' },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { modifiedResponse: '已完成第一步，继续处理样式…' },
+      },
+      { type: 'CORTEX_STEP_TYPE_GREP_SEARCH', grepSearch: { query: 'renderStream', results: [{}, {}], searchPathUri: 'file:///proj/mobile' } },
+      { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', runCommand: { commandLine: 'npm test', commandId: 'c1', exitCode: 0 } },
+      { type: 'CORTEX_STEP_TYPE_COMMAND_STATUS', commandStatus: { commandId: 'c1', status: 'CORTEX_STEP_STATUS_DONE', combined: 'PASS 1/2\n' } },
+      {
+        type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+        codeAction: {
+          description: '第二处修改',
+          actionResult: {
+            edit: {
+              absoluteUri: 'file:///proj/porta_app.js',
+              diff: {
+                unifiedDiff: {
+                  lines: [{ type: 'UNIFIED_DIFF_LINE_TYPE_INSERT', text: 'const b = 2;' }],
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+        codeAction: {
+          description: '更新样式',
+          actionResult: {
+            edit: {
+              absoluteUri: 'file:///proj/mobile.css',
+              createFile: true,
+              diff: {
+                unifiedDiff: {
+                  lines: [{ type: 'UNIFIED_DIFF_LINE_TYPE_INSERT', text: '.ok { color: green; }' }],
+                },
+              },
+            },
+          },
+        },
+      },
+    ];
+
+    const midBuilt = buildStreamBlocks(turnSteps, 10, { running: true, respondedKeys: new Set() });
+    assert.equal(midBuilt.activeFocus, 'Inspecting streaming renderer');
+    // While the turn is still running, bottom file_changes stays hidden until completion
+    assert.deepEqual(
+      Array.from(midBuilt.blocks, (b) => b.kind),
+      ['user', 'work_group', 'assistant']
+    );
+    const midWork = midBuilt.blocks.find((b) => b.kind === 'work_group');
+    assert.equal(midWork.primary, 'Inspecting streaming renderer');
+    const foldedCmd = midWork.items.find((it) => it.kind === 'command');
+    assert.equal(foldedCmd.command, 'npm test');
+    assert.equal(foldedCmd.output, 'PASS 1/2\n');
+
+    const withWaitingCmd = turnSteps.concat([
+      {
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        runCommand: { proposedCommandLine: 'bash install.sh' },
+      },
+    ]);
+    const waitBuilt = buildStreamBlocks(withWaitingCmd, 10, { running: true, respondedKeys: new Set() });
+    assert.deepEqual(
+      Array.from(waitBuilt.blocks, (b) => b.kind),
+      ['user', 'work_group', 'assistant', 'command']
+    );
+
+    const completedSteps = turnSteps.concat([
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { completedAt: '2026-12-28T13:00:18Z' },
+        plannerResponse: { modifiedResponse: '已完成优化，效果与桌面端一致。', thinking: '最终检查完成', thinkingDuration: '0.9s' },
+      },
+    ]);
+    const doneBuilt = buildStreamBlocks(completedSteps, 10, { running: false, respondedKeys: new Set() });
+    assert.deepEqual(
+      Array.from(doneBuilt.blocks, (b) => b.kind),
+      ['user', 'work_group', 'assistant', 'file_changes']
+    );
+    const doneWork = doneBuilt.blocks[1];
+    assert.ok(doneWork.primary.includes('已思考并执行'));
+    assert.equal(doneWork.badge, '18s');
+    assert.ok(doneWork.items.some((it) => it.kind === 'note' && it.body.includes('已完成第一步')));
+    assert.equal(doneBuilt.blocks[2].body, '已完成优化，效果与桌面端一致。');
+    assert.equal(doneBuilt.blocks[2].isStreaming, false);
+
+    const fileCard = doneBuilt.blocks[3];
+    assert.equal(fileCard.files.length, 2);
+    assert.equal(fileCard.files[0].fileName, 'porta_app.js');
+    assert.equal(fileCard.files[0].adds, 2);
+    assert.equal(fileCard.files[0].dels, 1);
+    assert.equal(fileCard.files[1].fileName, 'mobile.css');
+    assert.equal(fileCard.files[1].isNew, true);
+    assert.equal(fileCard.totalAdds, 3);
+    assert.equal(fileCard.totalDels, 1);
+
+    // 5. Fallback LCS diff & toolCall correlation
+    const lcsDiff = computeLineDiff('line1\noldLine\nline3', 'line1\nnewLineA\nnewLineB\nline3');
+    assert.equal(lcsDiff.filter((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_UNCHANGED').length, 2);
+    assert.equal(lcsDiff.filter((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_DELETE').length, 1);
+    assert.equal(lcsDiff.filter((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_INSERT').length, 2);
+
+    const fallbackTurn = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '修改配置文件' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        plannerResponse: {
+          toolCalls: [
+            {
+              id: 'tc-edit-1',
+              name: 'edit_file',
+              argumentsJson: JSON.stringify({
+                Path: '/proj/app.js',
+                Edits: [{ Target: 'const port = 3000;\nconst ok = true;', Replacement: 'const port = 8787;\nconst ok = true;' }],
+              }),
+            },
+            {
+              id: 'tc-write-2',
+              name: 'write_file',
+              argumentsJson: JSON.stringify({
+                Path: '/proj/new.txt',
+                Content: 'hello\nworld',
+              }),
+            },
+          ],
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+        metadata: { toolCall: { id: 'tc-edit-1', name: 'edit_file' } },
+        codeAction: { actionResult: { edit: { absoluteUri: 'file:///proj/app.js' } } },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_GENERIC',
+        metadata: { toolCall: { id: 'tc-write-2', name: 'write_file' } },
+        generic: {},
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        plannerResponse: { modifiedResponse: '已更新完毕' },
+      },
+    ];
+    const fbBuilt = buildStreamBlocks(fallbackTurn, 0, { running: false, respondedKeys: new Set() });
+    const fbFiles = fbBuilt.blocks.find((b) => b.kind === 'file_changes');
+    assert.ok(fbFiles);
+    assert.equal(fbFiles.files.length, 2);
+    assert.equal(fbFiles.files[0].fileName, 'app.js');
+    assert.equal(fbFiles.files[0].adds, 1);
+    assert.equal(fbFiles.files[0].dels, 1);
+    assert.ok(fbFiles.files[0].diffLines.some((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_INSERT' && l.text.includes('8787')));
+    assert.equal(fbFiles.files[1].fileName, 'new.txt');
+    assert.equal(fbFiles.files[1].isNew, true);
+    assert.equal(fbFiles.files[1].adds, 2);
+
+    const rawPatchFc = extractFileChangeFromStep({
+      type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+      codeAction: {
+        actionResult: {
+          edit: {
+            absoluteUri: 'file:///proj/patch.js',
+            diff: { unifiedDiff: '@@ -1,2 +1,2 @@\n-old()\n+new()\n keep()' },
+          },
+        },
+      },
+    });
+    assert.equal(rawPatchFc.diffLines.length, 4);
+    assert.equal(rawPatchFc.diffLines[1].type, 'UNIFIED_DIFF_LINE_TYPE_DELETE');
+    assert.equal(rawPatchFc.diffLines[2].type, 'UNIFIED_DIFF_LINE_TYPE_INSERT');
+
+    // 6. Full-file unifiedDiff.lines collapse to compact hunks with real line numbers
+    const fullFileLines = [];
+    for (let ln = 1; ln <= 1550; ln++) {
+      fullFileLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_UNCHANGED', text: `// line ${ln}` });
+    }
+    fullFileLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_DELETE', text: 'const oldVal = 1;' });
+    fullFileLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_INSERT', text: 'const newVal = 2;' });
+    for (let ln = 1552; ln <= 1560; ln++) {
+      fullFileLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_UNCHANGED', text: `// line ${ln}` });
+    }
+    const collapsedFc = extractFileChangeFromStep({
+      type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+      codeAction: {
+        actionResult: {
+          edit: {
+            absoluteUri: 'file:///proj/porta_app.js',
+            diff: { unifiedDiff: { lines: fullFileLines } },
+          },
+        },
+      },
+    });
+    assert.equal(collapsedFc.diffLines[0].type, 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER');
+    assert.equal(collapsedFc.diffLines[0].text, '@@ -1548,7 +1548,7 @@');
+    assert.equal(collapsedFc.diffLines.length, 9);
+    assert.equal(collapsedFc.diffLines.some((l) => l.text === '// line 1'), false);
+    assert.equal(collapsedFc.diffLines.find((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_DELETE').oldNo, 1551);
+    assert.equal(collapsedFc.diffLines.find((l) => l.type === 'UNIFIED_DIFF_LINE_TYPE_INSERT').newNo, 1551);
+
+    // 7. Sidebar visibility filter & Desktop project grouping
+    assert.equal(isVisibleConversation('conv-1', { summary: '正常会话', status: 'CASCADE_RUN_STATUS_IDLE' }), true);
+    assert.equal(isVisibleConversation('sub-1', { summary: '', status: 'CASCADE_RUN_STATUS_IDLE' }), false);
+    assert.equal(isVisibleConversation('new-1', { summary: '', status: 'CASCADE_RUN_STATUS_RUNNING' }), true);
+    assert.equal(isVisibleConversation('open-1', { summary: '', status: 'CASCADE_RUN_STATUS_IDLE' }, 'open-1'), true);
+    assert.equal(
+      isVisibleConversation('child-1', {
+        summary: 'Subagent task',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        trajectoryMetadata: { parentConversationId: 'conv-1', rootConversationId: 'conv-1' },
+      }),
+      false
+    );
+    assert.equal(isVisibleConversation('arch-1', { summary: 'Archived', archived: true }), false);
+
+    const grouped = groupConversations([
+      { id: 'c1', summary: { summary: 'Old misc', lastModifiedTime: '2026-12-29T01:00:00Z' } },
+      { id: 'c2', summary: { summary: 'Proj A older', projectName: 'proj-a', lastModifiedTime: '2026-12-28T10:00:00Z' } },
+      { id: 'c3', summary: { summary: 'Proj A running', projectName: 'proj-a', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: '2026-12-28T09:00:00Z' } },
+      { id: 'c4', summary: { summary: 'Proj B latest', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/proj-b' }], lastModifiedTime: '2026-12-29T02:00:00Z' } },
+      { id: 'c5', summary: { summary: 'Playground chat', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/a/.gemini/antigravity/playground/demo' }], lastModifiedTime: '2026-12-28T12:00:00Z' } },
+    ]);
+    assert.deepEqual(
+      Array.from(grouped, (g) => g.name),
+      ['proj-a', 'proj-b', 'Antigravity Playground', '其他会话']
+    );
+    assert.deepEqual(
+      Array.from(grouped[0].items, (c) => c.id),
+      ['c3', 'c2']
+    );
+
+    // 8. Nested CORTEX_STEP_TYPE_ERROR_MESSAGE objects (e.g. quota exhausted) never render "[object Object]"
+    const { extractErrorStepInfo } = sandbox.window.__AGLR_STREAM_UTILS;
+    const quotaErrBuilt = buildStreamBlocks(
+      [
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          errorMessage: {
+            shouldShowUser: true,
+            error: {
+              userErrorMessage: 'You have reached your quota limit for this model. Resets in 3h.',
+              shortError: 'RESOURCE_EXHAUSTED',
+              fullError: 'rpc error: code = ResourceExhausted desc = quota exceeded',
+              errorCode: 429,
+            },
+          },
+        },
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          errorMessage: {
+            error: {
+              details: { nestedReason: 'Model temporarily unavailable' },
+            },
+          },
+        },
+      ],
+      0,
+      { running: false, trajectoryId: 'ddc60d25-9a44-47e9-90f8-77f1c24e4039' }
+    );
+    const errBlocks = quotaErrBuilt.blocks.filter((b) => b.kind === 'error');
+    assert.equal(errBlocks.length, 2);
+    assert.equal(errBlocks[0].text, 'You have reached your quota limit for this model. Resets in 3h.');
+    assert.equal(errBlocks[0].code, '429');
+    assert.equal(errBlocks[0].errorId, 'ddc60d25-9a44-47e9-90f8-77f1c24e4039-0');
+    assert.ok(errBlocks[0].detail.includes('ResourceExhausted'));
+    assert.equal(errBlocks[1].text, 'Model temporarily unavailable');
+    assert.equal(
+      extractErrorStepInfo({ error: '{"error":{"message":"Quota exceeded for Gemini"}}' }).text,
+      'Quota exceeded for Gemini'
+    );
+
+    // 9. Workspace picker options deduplicate trailing slashes / encoding and surface active workspace first
+    const { normalizeWorkspaceOptions } = sandbox.window.AGLR.sidebar;
+    const wsOpts = normalizeWorkspaceOptions(
+      [
+        { workspaceUri: 'file:///Volumes/Disk/code/hongguo-desktop' },
+        { workspaceUri: 'file:///Volumes/Disk/code/hongguo-desktop/' },
+        { workspaceUri: 'file:///Users/apple/.gemini/antigravity/playground/demo' },
+        { workspaceUri: 'file:///Volumes/Disk/code/antigravity-remote-mobile' },
+      ],
+      { workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Volumes/Disk/code/antigravity-remote-mobile' }] }
+    );
+    assert.equal(wsOpts.length, 3);
+    assert.equal(wsOpts[0].name, 'antigravity-remote-mobile');
+    assert.equal(wsOpts[0].isCurrent, true);
+    assert.equal(wsOpts[1].name, 'hongguo-desktop');
+    assert.equal(wsOpts[2].name, 'Antigravity Playground');
+
+    // 10. Composer Add Context payload builder handles image media + text/code file attachments
+    const { composeOutgoingPayload } = sandbox.window.AGLR.context;
+    const outPayload = composeOutgoingPayload('看看这两份内容', [
+      { kind: 'image', name: 'shot.png', mimeType: 'image/png', inlineData: 'AAAA', bytes: 1200 },
+      { kind: 'text_file', name: 'config.json', text: '{"ok":true}', bytes: 11 },
+    ]);
+    assert.equal(outPayload.media.length, 1);
+    assert.equal(outPayload.media[0].mimeType, 'image/png');
+    assert.equal(outPayload.media[0].description, 'shot.png');
+    assert.equal(outPayload.previewMedia[0], 'data:image/png;base64,AAAA');
+    assert.ok(outPayload.items[0].text.includes('看看这两份内容'));
+    assert.ok(outPayload.items[0].text.includes('[Attached file: config.json]'));
+    assert.ok(outPayload.items[0].text.includes('```json'));
+
+    const imageOnlyPayload = composeOutgoingPayload('', [
+      { kind: 'image', name: 'only.jpg', mimeType: 'image/jpeg', inlineData: 'BBBB', bytes: 800 },
+    ]);
+    assert.equal(imageOnlyPayload.media.length, 1);
+    assert.equal(imageOnlyPayload.media[0].description, 'only.jpg');
+    assert.equal(imageOnlyPayload.items.length, 1);
+
+    // 11. Desktop-sent media (empty inlineData + local .user_uploaded uri + base64 thumbnail) & Markdown local images
+    const { extractMediaSources } = sandbox.window.__AGLR_STREAM_UTILS;
+    const desktopMedia = extractMediaSources([
+      {
+        mimeType: 'image/png',
+        description: 'screenshot.png',
+        inlineData: '',
+        uri: '/Users/apple/.gemini/antigravity/brain/conv-1/.user_uploaded/media_123.png',
+        thumbnail: '/9j/4AAQSkZJRg==',
+      },
+      {
+        mimeType: 'image/png',
+        inlineData: '',
+        uri: 'file:///Users/apple/Desktop/my%20shot.png',
+        thumbnail: 'iVBORw0KGgo=',
+      },
+      {
+        mimeType: 'image/jpeg',
+        inlineData: '',
+        thumbnail: '/9j/4AAQthumb==',
+      },
+      {
+        mimeType: 'image/webp',
+        inlineData: 'UklGRg==',
+      },
+      {
+        mimeType: 'image/png',
+        payload: { case: 'inlineData', value: 'iVBORpayload=' },
+      },
+      {
+        mimeType: 'image/jpeg',
+        uri: 'https://example.com/demo.jpg',
+      },
+    ]);
+    assert.equal(desktopMedia.length, 6);
+    assert.equal(
+      desktopMedia[0].src,
+      '/api/media?path=%2FUsers%2Fapple%2F.gemini%2Fantigravity%2Fbrain%2Fconv-1%2F.user_uploaded%2Fmedia_123.png'
+    );
+    assert.equal(desktopMedia[0].fallbackSrc, 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    assert.equal(desktopMedia[0].alt, 'screenshot.png');
+    assert.equal(desktopMedia[1].src, '/api/media?uri=file%3A%2F%2F%2FUsers%2Fapple%2FDesktop%2Fmy%2520shot.png');
+    assert.equal(desktopMedia[1].fallbackSrc, 'data:image/png;base64,iVBORw0KGgo=');
+    assert.equal(desktopMedia[2].src, 'data:image/jpeg;base64,/9j/4AAQthumb==');
+    assert.equal(desktopMedia[3].src, 'data:image/webp;base64,UklGRg==');
+    assert.equal(desktopMedia[4].src, 'data:image/png;base64,iVBORpayload=');
+    assert.equal(desktopMedia[5].src, 'https://example.com/demo.jpg');
+
+    const imgOnlyTurn = buildStreamBlocks(
+      [
+        {
+          type: 'CORTEX_STEP_TYPE_USER_INPUT',
+          userInput: {
+            items: [],
+            media: [
+              {
+                mimeType: 'image/png',
+                inlineData: '',
+                uri: '/Users/apple/.gemini/antigravity/brain/conv-1/.user_uploaded/only.png',
+                thumbnail: 'iVBORw0KGgo=',
+              },
+            ],
+          },
+        },
+      ],
+      0,
+      { running: false }
+    );
+    assert.equal(imgOnlyTurn.blocks.length, 1);
+    assert.equal(imgOnlyTurn.blocks[0].kind, 'user');
+    assert.equal(imgOnlyTurn.blocks[0].media.length, 1);
+    assert.ok(imgOnlyTurn.blocks[0].media[0].src.startsWith('/api/media?path='));
+
+    const mdLocalImg = renderMarkdown(
+      '![本地图](/Users/apple/.gemini/antigravity/brain/c1/shot.png)\n\n![URI图](file:///Users/apple/my%20shot.png)'
+    );
+    assert.ok(mdLocalImg.includes('src="/api/media?path=%2FUsers%2Fapple%2F.gemini%2Fantigravity%2Fbrain%2Fc1%2Fshot.png"'));
+    assert.ok(mdLocalImg.includes('src="/api/media?uri=file%3A%2F%2F%2FUsers%2Fapple%2Fmy%2520shot.png"'));
+
+    // 10. Completed planner step clears streaming caret even before cascade status flips to idle
+    const doneTailContent = extractPlannerContent(
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: {
+          response: '最终输出完成。',
+          modifiedResponse: '最终输出完成。',
+        },
+      },
+      true
+    );
+    assert.equal(doneTailContent.isGenerating, false);
+    assert.equal(doneTailContent.body, '最终输出完成。');
+
+    const doneTailBlocks = buildStreamBlocks(
+      [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hi' }] } },
+        {
+          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          plannerResponse: { modifiedResponse: '已完成回复' },
+        },
+      ],
+      0,
+      { running: true }
+    );
+    const doneAsst = doneTailBlocks.blocks.find((b) => b.kind === 'assistant');
+    assert.equal(doneAsst?.isStreaming, false);
+
+    const activeTailBlocks = buildStreamBlocks(
+      [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hi' }] } },
+        {
+          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+          status: 'CORTEX_STEP_STATUS_GENERATING',
+          plannerResponse: { response: '正在输出…' },
+        },
+      ],
+      0,
+      { running: true }
+    );
+    const activeAsst = activeTailBlocks.blocks.find((b) => b.kind === 'assistant');
+    assert.equal(activeAsst?.isStreaming, true);
+  });
+
+  await test('In-app confirm dialog replaces native browser confirm() for deleting conversations', async () => {
+    const htmlSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/porta_app.html', import.meta.url), 'utf-8');
+    const appSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/porta_app.js', import.meta.url), 'utf-8');
+    assert.ok(htmlSrc.includes('id="confirm-dialog"'));
+    assert.ok(htmlSrc.includes('id="confirm-btn-cancel"'));
+    assert.ok(htmlSrc.includes('id="confirm-btn-ok"'));
+    assert.equal(/\bconfirm\s*\(/.test(appSrc), false, 'porta_app.js must not call native window.confirm()');
+
+    const elements = new Map();
+    const docListeners = new Map();
+    function makeEl(id, initialClasses = []) {
+      const classes = new Set(initialClasses);
+      const listeners = new Map();
+      const el = {
+        id,
+        textContent: '',
+        value: '',
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !classes.has(c) : Boolean(force);
+            if (on) classes.add(c);
+            else classes.delete(c);
+            return on;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener(type, fn) {
+          const list = listeners.get(type) || [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        dispatch(type, evt) {
+          for (const fn of listeners.get(type) || []) fn(evt);
+        },
+        querySelector: () => null,
+        setAttribute() {},
+        focus() {},
+      };
+      elements.set(id, el);
+      return el;
+    }
+
+    const confirmDialog = makeEl('confirm-dialog', ['confirm-modal', 'hidden']);
+    const confirmTitle = makeEl('confirm-dialog-title');
+    const confirmMsg = makeEl('confirm-dialog-message');
+    const confirmCancel = makeEl('confirm-btn-cancel', ['confirm-btn', 'cancel']);
+    const confirmOk = makeEl('confirm-btn-ok', ['confirm-btn', 'primary']);
+    const convList = makeEl('conv-list');
+
+    const fetchCalls = [];
+    const sandbox = {
+      confirm() {
+        throw new Error('Native confirm() should never be invoked');
+      },
+      window: {
+        matchMedia: () => ({ matches: false }),
+        addEventListener() {},
+      },
+      document: {
+        documentElement: { dataset: {} },
+        visibilityState: 'hidden',
+        activeElement: null,
+        getElementById: (id) => elements.get(id) || makeEl(id),
+        querySelector: () => makeEl('__qs'),
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+          const list = docListeners.get(type) || [];
+          list.push(fn);
+          docListeners.set(type, list);
+        },
+      },
+      localStorage: { getItem: () => '', setItem() {} },
+      fetch: (url, opts = {}) => {
+        fetchCalls.push({ url, method: opts.method || 'GET' });
+        if (url === '/api/conversations') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () =>
+              Promise.resolve(
+                JSON.stringify({
+                  trajectorySummaries: {
+                    'conv-1': { summary: '测试会话标题', lastModifiedTime: '2026-12-29T10:00:00Z' },
+                  },
+                })
+              ),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{}') });
+      },
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
+    };
+
+    const scripts = [
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_context.js',
+      '../plugin/sidecars/remote_hub/mobile/porta_app.js',
+    ];
+    for (const rel of scripts) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    await new Promise((r) => setImmediate(r));
+
+    const makeDelClick = (id) => ({
+      stopPropagation() {},
+      target: {
+        closest: (sel) => (sel === '[data-del-id]' ? { dataset: { delId: id } } : null),
+      },
+    });
+
+    // 1. Trigger delete -> dialog opens, no DELETE request yet
+    convList.dispatch('click', makeDelClick('conv-1'));
+    assert.equal(confirmDialog.classList.contains('hidden'), false);
+    assert.equal(confirmTitle.textContent, '删除会话');
+    assert.ok(confirmMsg.textContent.includes('测试会话标题'));
+    assert.equal(confirmOk.classList.contains('danger'), true);
+    assert.equal(confirmCancel.textContent, '取消');
+    assert.equal(fetchCalls.some((c) => c.method === 'DELETE'), false);
+
+    // 2. Cancel via Escape -> dialog closes, still no DELETE request
+    for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(confirmDialog.classList.contains('hidden'), true);
+    assert.equal(fetchCalls.some((c) => c.method === 'DELETE'), false);
+
+    // 3. Trigger delete again and confirm -> dialog closes and sends DELETE
+    convList.dispatch('click', makeDelClick('conv-1'));
+    assert.equal(confirmDialog.classList.contains('hidden'), false);
+    confirmDialog.dispatch('click', {
+      target: {
+        closest: (sel) => (sel === '[data-confirm-action]' ? { dataset: { confirmAction: 'confirm' } } : null),
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(confirmDialog.classList.contains('hidden'), true);
+    assert.ok(fetchCalls.some((c) => c.method === 'DELETE' && c.url === '/api/conversations/conv-1'));
+  });
+
+  await test('Assistant actions (copy/fork/thumbs) and user actions (copy/undo) render and trigger expected APIs', async () => {
+    const elements = new Map();
+    const docListeners = new Map();
+    const storage = new Map();
+    function makeEl(id, initialClasses = []) {
+      const classes = new Set(initialClasses);
+      const listeners = new Map();
+      const el = {
+        id,
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        scrollHeight: 40,
+        scrollTop: 0,
+        clientHeight: 400,
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !classes.has(c) : Boolean(force);
+            if (on) classes.add(c);
+            else classes.delete(c);
+            return on;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener(type, fn) {
+          const list = listeners.get(type) || [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        dispatch(type, evt) {
+          for (const fn of listeners.get(type) || []) fn(evt);
+        },
+        querySelector: () => null,
+        setAttribute() {},
+        focus() {},
+      };
+      elements.set(id, el);
+      return el;
+    }
+
+    const confirmDialog = makeEl('confirm-dialog', ['confirm-modal', 'hidden']);
+    const confirmTitle = makeEl('confirm-dialog-title');
+    const confirmMsg = makeEl('confirm-dialog-message');
+    const confirmOk = makeEl('confirm-btn-ok', ['confirm-btn', 'primary']);
+    const convList = makeEl('conv-list');
+    const chatStream = makeEl('chat-stream');
+    const composerInput = makeEl('composer-input');
+
+    const fetchCalls = [];
+    let currentSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '第一条提问' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { modifiedResponse: '第一条回复', messageId: 'msg-1' },
+      },
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '第二条需要撤回的消息' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { modifiedResponse: '第二条回复内容', messageId: 'msg-2' },
+      },
+    ];
+
+    class MockWebSocket {
+      constructor() {
+        setImmediate(() => this.onopen?.());
+      }
+      send() {}
+      close() {}
+    }
+
+    const sandbox = {
+      URLSearchParams,
+      WebSocket: MockWebSocket,
+      window: {
+        matchMedia: () => ({ matches: false }),
+        addEventListener() {},
+      },
+      document: {
+        documentElement: { dataset: {} },
+        visibilityState: 'hidden',
+        activeElement: null,
+        getElementById: (id) => elements.get(id) || makeEl(id),
+        querySelector: () => makeEl('__qs'),
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+          const list = docListeners.get(type) || [];
+          list.push(fn);
+          docListeners.set(type, list);
+        },
+      },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : ''),
+        setItem: (k, v) => storage.set(k, String(v)),
+      },
+      fetch: (url, opts = {}) => {
+        const parsedBody = opts.body ? JSON.parse(opts.body) : null;
+        fetchCalls.push({ url, method: opts.method || 'GET', body: parsedBody });
+        const jsonRes = (obj) =>
+          Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(obj)) });
+
+        if (url === '/api/conversations') {
+          return jsonRes({
+            trajectorySummaries: {
+              'conv-main': {
+                summary: '主会话',
+                status: 'CASCADE_RUN_STATUS_IDLE',
+                lastModifiedTime: '2026-12-29T10:00:00Z',
+                workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/demo-app' }],
+              },
+              'conv-forked': {
+                summary: '主会话 (Fork)',
+                status: 'CASCADE_RUN_STATUS_IDLE',
+                lastModifiedTime: '2026-12-29T10:05:00Z',
+                workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/demo-app' }],
+              },
+            },
+          });
+        }
+        if (url.startsWith('/api/conversations/conv-main/steps')) {
+          return jsonRes({ steps: currentSteps, offset: 0, total: currentSteps.length });
+        }
+        if (url.startsWith('/api/conversations/conv-forked/steps')) {
+          return jsonRes({ steps: currentSteps.slice(0, 2), offset: 0, total: 2 });
+        }
+        if (url === '/api/conversations/conv-main/feedback') {
+          return jsonRes({ ok: true, rating: parsedBody?.rating });
+        }
+        if (url === '/api/conversations/conv-main/revert-preview') {
+          return jsonRes({ codeEditPreviews: [{ fileUri: 'file:///tmp/demo-app/app.js' }] });
+        }
+        if (url === '/api/conversations/conv-main/revert') {
+          currentSteps = currentSteps.slice(0, (parsedBody?.stepIndex ?? 0) + 1);
+          return jsonRes({ metadata: { revertedUris: ['file:///tmp/demo-app/app.js'] } });
+        }
+        if (url === '/api/conversations/conv-main/fork') {
+          return jsonRes({ newCascadeId: 'conv-forked', cascadeId: 'conv-forked' });
+        }
+        return jsonRes({});
+      },
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
+    };
+
+    const scripts = [
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/porta_context.js',
+      '../plugin/sidecars/remote_hub/mobile/porta_app.js',
+    ];
+    for (const rel of scripts) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+    };
+    await flush();
+
+    // Open conversation
+    convList.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-main' } } : null) },
+    });
+    await flush();
+
+    // Verify rendered HTML has assistant actions (copy, fork, thumbs up/down) and user actions (copy, undo)
+    assert.ok(chatStream.innerHTML.includes('data-copy-raw="copy-asst-3"'));
+    assert.ok(chatStream.innerHTML.includes('data-fork-step="3"'));
+    assert.ok(chatStream.innerHTML.includes('data-feedback-dir="up" data-abs-idx="3" data-message-id="msg-2"'));
+    assert.ok(chatStream.innerHTML.includes('data-feedback-dir="down" data-abs-idx="3" data-message-id="msg-2"'));
+    assert.ok(chatStream.innerHTML.includes('data-copy-raw="copy-user-2"'));
+    assert.ok(chatStream.innerHTML.includes('data-undo-step="2"'));
+
+    // 1. Thumbs up -> toggle to thumbs down -> toggle off (clear)
+    const clickFb = (dir) =>
+      chatStream.dispatch('click', {
+        target: {
+          closest: (sel) =>
+            sel === '[data-feedback-dir]' ? { dataset: { feedbackDir: dir, absIdx: '3', messageId: 'msg-2' } } : null,
+        },
+      });
+
+    clickFb('up');
+    await flush();
+    assert.ok(chatStream.innerHTML.includes('active-up'));
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/conversations/conv-main/feedback').at(-1)?.body?.rating,
+      'up'
+    );
+
+    clickFb('down');
+    await flush();
+    assert.ok(chatStream.innerHTML.includes('active-down'));
+    assert.equal(chatStream.innerHTML.includes('active-up'), false);
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/conversations/conv-main/feedback').at(-1)?.body?.rating,
+      'down'
+    );
+
+    clickFb('down');
+    await flush();
+    assert.equal(chatStream.innerHTML.includes('active-down'), false);
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/conversations/conv-main/feedback').at(-1)?.body?.rating,
+      'clear'
+    );
+
+    // 2. Undo user message at step 2 -> preview + confirm dialog -> reverts to step 1 & restores draft text
+    chatStream.dispatch('click', {
+      target: {
+        closest: (sel) =>
+          sel === '[data-undo-step]'
+            ? { disabled: false, dataset: { undoStep: '2', undoCopyKey: 'copy-user-2' } }
+            : null,
+      },
+    });
+    await flush();
+    assert.equal(confirmDialog.classList.contains('hidden'), false);
+    assert.equal(confirmTitle.textContent, '撤回消息');
+    assert.ok(confirmMsg.textContent.includes('app.js'));
+    assert.equal(confirmOk.classList.contains('danger'), true);
+
+    confirmDialog.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-confirm-action]' ? { dataset: { confirmAction: 'confirm' } } : null) },
+    });
+    await flush();
+    const revertCall = fetchCalls.find((c) => c.url === '/api/conversations/conv-main/revert');
+    assert.equal(revertCall?.body?.stepIndex, 1);
+    assert.equal(composerInput.value, '第二条需要撤回的消息');
+
+    // 3. Fork from assistant step 1 -> confirm dialog -> opens forked conversation
+    chatStream.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-fork-step]' ? { dataset: { forkStep: '1' } } : null) },
+    });
+    await flush();
+    assert.equal(confirmDialog.classList.contains('hidden'), false);
+    assert.equal(confirmTitle.textContent, '分叉会话');
+    assert.equal(confirmOk.classList.contains('primary'), true);
+
+    confirmDialog.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-confirm-action]' ? { dataset: { confirmAction: 'confirm' } } : null) },
+    });
+    await flush();
+    const forkCall = fetchCalls.find((c) => c.url === '/api/conversations/conv-main/fork');
+    assert.equal(forkCall?.body?.stepIndex, 1);
+    assert.ok(fetchCalls.some((c) => c.url.startsWith('/api/conversations/conv-forked/steps')));
+  });
+}
