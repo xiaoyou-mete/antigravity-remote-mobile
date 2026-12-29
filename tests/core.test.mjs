@@ -1,11 +1,11 @@
 /**
  * Core unit tests: QR ISO/IEC 18004 encoder + macOS CoreImage scan, Network/TUN
  * private IP detection, AuthManager single-use QR & PIN rate limiting,
- * TranscriptStore incremental tailing, and Settings/LS discovery helpers.
+ * local media path safety, and Settings/LS discovery helpers.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,7 @@ import {
   parsePsCandidates,
   seedInstanceFromEnv,
 } from '../plugin/sidecars/remote_hub/lib/ls/discovery.mjs';
+import { readImageFile } from '../plugin/sidecars/remote_hub/lib/media.mjs';
 import {
   discoverLanInterfaces,
   isFakeIpRange,
@@ -22,7 +23,6 @@ import {
   SettingsStore,
 } from '../plugin/sidecars/remote_hub/lib/network.mjs';
 import { encodeQR, qrToSvg } from '../plugin/sidecars/remote_hub/lib/qrcode.mjs';
-import { extractUserRequestText, TranscriptStore } from '../plugin/sidecars/remote_hub/lib/transcript.mjs';
 import { test } from './helpers.mjs';
 
 function writeQrBmp(filePath, qr, scale = 8, margin = 4) {
@@ -168,112 +168,55 @@ function run(argv) {
     }
   });
 
-  await test('TranscriptStore: incremental tailing, USER_REQUEST extraction, full step & path safety', () => {
+  await test('media.readImageFile: brain images, file:// URIs, extraRoots & path safety', () => {
     const appData = mkdtempSync(join(tmpdir(), 'aglr-brain-'));
+    const workspace = mkdtempSync(join(tmpdir(), 'aglr-ws-'));
     const convId = '11111111-2222-3333-4444-555555555555';
-    const logsDir = join(appData, 'brain', convId, '.system_generated', 'logs');
-    mkdirSync(logsDir, { recursive: true });
-    const compactFile = join(logsDir, 'transcript.jsonl');
-    const fullFile = join(logsDir, 'transcript_full.jsonl');
+    const uploadDir = join(appData, 'brain', convId, '.user_uploaded');
+    mkdirSync(uploadDir, { recursive: true });
 
     try {
-      const step0 = {
-        step_index: 0,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        status: 'DONE',
-        created_at: '2026-12-28T06:00:00Z',
-        content: '<USER_REQUEST>\n帮我跑一下单测\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
-      };
-      const step1 = {
-        step_index: 1,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        created_at: '2026-12-28T06:00:02Z',
-        model: 'gemini-4-neon-high',
-        thinking: 'Checking test runner...',
-        tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"', toolSummary: '"Run tests"' } }],
-      };
-      writeFileSync(compactFile, JSON.stringify(step0) + '\n' + JSON.stringify(step1) + '\n');
-      writeFileSync(
-        fullFile,
-        JSON.stringify(step0) + '\n' + JSON.stringify({ ...step1, content: 'FULL_UNTRUNCATED_CONTENT' }) + '\n'
-      );
-      writeFileSync(join(appData, 'brain', convId, 'report.md'), '# Test Report\nAll green.\n');
-
-      const store = new TranscriptStore(appData);
-      const r1 = store.readSteps(convId);
-      assert.equal(r1.exists, true);
-      assert.equal(r1.steps.length, 2);
-      assert.equal(r1.steps[0].kind, 'user');
-      assert.equal(r1.steps[0].text, '帮我跑一下单测');
-      assert.equal(r1.steps[1].kind, 'assistant');
-      assert.equal(r1.steps[1].toolCalls[0].name, 'run_command');
-
-      const step2 = {
-        step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        created_at: '2026-12-28T06:00:05Z',
-        content: '全部测试通过！',
-      };
-      appendFileSync(compactFile, JSON.stringify(step2) + '\n');
-      const r2 = store.readSteps(convId);
-      assert.equal(r2.steps.length, 3);
-      assert.equal(r2.steps[2].text, '全部测试通过！');
-      assert.equal(r2.epoch, r1.epoch);
-
-      const full1 = store.readFullStep(convId, 1);
-      assert.equal(full1.content, 'FULL_UNTRUNCATED_CONTENT');
-
-      const arts = store.listArtifacts(convId);
-      assert.equal(arts.length, 1);
-      assert.equal(arts[0].name, 'report.md');
-      assert.equal(store.readArtifact(convId, '../secret.txt'), null);
-      assert.equal(store.readBrainMedia('/etc/passwd'), null);
-      assert.equal(store.readImageFile('/etc/passwd'), null);
-
-      const uploadDir = join(appData, 'brain', convId, '.user_uploaded');
-      mkdirSync(uploadDir, { recursive: true });
       const uploadedPng = join(uploadDir, 'media_1.png');
-      writeFileSync(uploadedPng, Buffer.from('89504e470d0a1a0a', 'hex'));
-      const step3 = {
-        step_index: 3,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        status: 'DONE',
-        created_at: '2026-12-28T06:00:10Z',
-        content: '<USER_REQUEST>\n看这张图\n</USER_REQUEST>',
-        media: [{ mime_type: 'image/png', uri: uploadedPng }],
-      };
-      appendFileSync(compactFile, JSON.stringify(step3) + '\n');
-      const r3 = store.readSteps(convId);
-      assert.deepEqual(r3.steps[3].media, [uploadedPng]);
-      const imgRead = store.readImageFile(`file://${uploadedPng}`);
-      assert.ok(imgRead && imgRead.mime === 'image/png');
+      const pngBytes = Buffer.from('89504e470d0a1a0a', 'hex');
+      writeFileSync(uploadedPng, pngBytes);
+      const wsSvg = join(workspace, 'diagram.svg');
+      writeFileSync(wsSvg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      const textFile = join(uploadDir, 'notes.txt');
+      writeFileSync(textFile, 'not an image');
 
-      assert.equal(extractUserRequestText('<USER_REQUEST>hi</USER_REQUEST>'), 'hi');
+      const imgRead = readImageFile(appData, `file://${uploadedPng}`);
+      assert.ok(imgRead && imgRead.mime === 'image/png');
+      assert.deepEqual(imgRead.data, pngBytes);
+
+      const svgRead = readImageFile(appData, wsSvg, { extraRoots: [workspace], homeDir: '' });
+      assert.ok(svgRead && svgRead.mime === 'image/svg+xml' && svgRead.isSvg === true);
+      assert.equal(readImageFile(appData, wsSvg, { extraRoots: [], homeDir: '' }), null);
+
+      assert.equal(readImageFile(appData, textFile), null);
+      assert.equal(readImageFile(appData, '/etc/passwd'), null);
     } finally {
       rmSync(appData, { recursive: true, force: true });
+      rmSync(workspace, { recursive: true, force: true });
     }
   });
 
-  await test('Settings migration & Language Server discovery helpers', () => {
+  await test('Settings cleanup & Language Server discovery helpers', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aglr-settings-'));
     try {
       writeFileSync(
         join(dir, 'settings.json'),
-        JSON.stringify({ mode: 'proxy', upstreamUrl: 'http://127.0.0.1:3070', port: 9000 })
+        JSON.stringify({ mode: 'builtin', allowDesktopSend: false, upstreamUrl: 'http://127.0.0.1:3070', port: 9000 })
       );
       const store = new SettingsStore(dir);
-      assert.equal(store.get().mode, 'porta_ui');
+      assert.equal(store.get().mode, undefined);
+      assert.equal(store.get().allowDesktopSend, undefined);
       assert.equal(store.get().upstreamUrl, undefined);
       assert.equal(store.get().port, 9000);
-      assert.equal(store.update({ mode: 'builtin' }).mode, 'builtin');
-      assert.equal(store.update({ mode: 'proxy' }).mode, 'porta_ui');
-      assert.equal(new SettingsStore(dir).get().mode, 'porta_ui');
+      const updated = store.update({ mode: 'proxy', allowDesktopSend: true, strictLanOnly: false });
+      assert.equal(updated.mode, undefined);
+      assert.equal(updated.allowDesktopSend, undefined);
+      assert.equal(updated.strictLanOnly, false);
+      assert.equal(new SettingsStore(dir).get().strictLanOnly, false);
 
       assert.deepEqual(seedInstanceFromEnv('127.0.0.1:45678', 'tok-1'), {
         pid: 0,

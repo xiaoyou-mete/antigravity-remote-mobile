@@ -102,15 +102,8 @@ export const DEFAULT_SETTINGS = {
   enabled: true,
   port: 8787,
   selectedIp: '',
-  allowDesktopSend: true,
   strictLanOnly: true,
-  mode: 'builtin', // 'builtin' (read-only) | 'porta_ui' (real-time, direct Language Server access)
 };
-
-/** The reverse-proxy mode was removed; its saved setting now means direct mode. */
-function normalizeMode(mode) {
-  return mode === 'porta_ui' || mode === 'proxy' ? 'porta_ui' : 'builtin';
-}
 
 export function atomicWriteJson(filePath, data, mode = 0o600) {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -130,8 +123,14 @@ export class SettingsStore {
       if (!existsSync(this.filePath)) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf-8'));
       const saved = parsed && typeof parsed === 'object' ? parsed : {};
-      const data = { ...DEFAULT_SETTINGS, ...saved, mode: normalizeMode(saved.mode) };
-      delete data.upstreamUrl; // Setting of the removed reverse-proxy mode
+      const data = { ...DEFAULT_SETTINGS };
+      if (typeof saved.enabled === 'boolean') data.enabled = saved.enabled;
+      if (typeof saved.strictLanOnly === 'boolean') data.strictLanOnly = saved.strictLanOnly;
+      if (typeof saved.selectedIp === 'string') data.selectedIp = saved.selectedIp.trim();
+      if (saved.port !== undefined) {
+        const p = Number(saved.port);
+        if (Number.isInteger(p) && p >= 1024 && p <= 65535) data.port = p;
+      }
       return data;
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -145,10 +144,8 @@ export class SettingsStore {
   update(patch) {
     const next = { ...this.data };
     if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
-    if (typeof patch.allowDesktopSend === 'boolean') next.allowDesktopSend = patch.allowDesktopSend;
     if (typeof patch.strictLanOnly === 'boolean') next.strictLanOnly = patch.strictLanOnly;
     if (typeof patch.selectedIp === 'string') next.selectedIp = patch.selectedIp.trim();
-    if (patch.mode === 'builtin' || patch.mode === 'proxy' || patch.mode === 'porta_ui') next.mode = normalizeMode(patch.mode);
     if (patch.port !== undefined) {
       const p = Number(patch.port);
       if (Number.isInteger(p) && p >= 1024 && p <= 65535) next.port = p;

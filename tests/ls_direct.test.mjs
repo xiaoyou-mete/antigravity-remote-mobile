@@ -1,5 +1,5 @@
 /**
- * Real-time direct Language Server mode (`porta_ui`) end-to-end integration test:
+ * Real-time direct Language Server mode end-to-end integration test:
  * QR pairing, modular CSS/JS asset serving, Connect RPC proxy, dual-pool quota,
  * Orchestrator planner+executor, 4MB step recovery, approvals, and WS streaming.
  */
@@ -176,17 +176,17 @@ export async function runLsDirectTests() {
       assert.equal(started.ok, true);
       const base = `http://127.0.0.1:${started.port}`;
 
-      const st = await hub.applySettings({ mode: 'porta_ui' });
-      assert.equal(st.settings.mode, 'porta_ui');
+      const st = await hub.probeLsNow();
+      assert.equal(st.settings.mode, undefined);
+      assert.equal(st.settings.allowDesktopSend, undefined);
       assert.equal(st.settings.upstreamUrl, undefined);
+      assert.equal(st.diagnostics.appDataDir, appData);
       assert.equal(st.ls.ok, true);
       assert.equal(st.ls.count, 1);
       assert.equal(st.ls.instances[0].source, 'env');
       assert.equal(st.ls.instances[0].port, lsPort);
       assert.ok(st.lan.pairUrl.includes('/__aglr/pair#'));
-      const probed = await hub.probeLsNow();
-      assert.equal(probed.ls.ok, true);
-      assert.equal(typeof probed.ls.latencyMs, 'number');
+      assert.equal(typeof st.ls.latencyMs, 'number');
       const hitsAfterProbe = calls.length;
 
       assert.ok(calls.length > 0 && calls.every((c) => c.csrf === 'ls-csrf'));
@@ -561,6 +561,16 @@ export async function runLsDirectTests() {
         3000
       );
       await waitMsg((m) => m.type === 'status' && m.running === false, 3000);
+
+      const legacyWsRejected = await new Promise((resolve) => {
+        const bw = new WebSocket(
+          `ws://127.0.0.1:${started.port}/ws?session=${encodeURIComponent(pairData.sessionToken)}`
+        );
+        bw.addEventListener('open', () => resolve(false));
+        bw.addEventListener('error', () => resolve(true));
+        bw.addEventListener('close', () => resolve(true));
+      });
+      assert.equal(legacyWsRejected, true);
 
       const badWsRejected = await new Promise((resolve) => {
         const bw = new WebSocket(

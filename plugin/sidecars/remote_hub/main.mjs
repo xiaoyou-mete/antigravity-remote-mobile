@@ -3,9 +3,8 @@
  *
  * Runs inside Antigravity Desktop App (via official `sidecar_sdk` SidecarApp)
  * and simultaneously hosts a zero-relay LAN HTTP + WebSocket server for mobile
- * browsers, featuring two-stage QR code authentication, direct Language Server
- * streaming with remote approvals, and official Desktop Aux Pane +
- * ConversationService bridging.
+ * browsers, featuring two-stage QR code authentication and direct Language
+ * Server streaming with remote approvals.
  */
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -20,11 +19,10 @@ import { createLsApi } from './lib/ls/api.mjs';
 import { LSDiscovery, seedInstanceFromEnv } from './lib/ls/discovery.mjs';
 import { ConversationRouter, defaultAffinityFile } from './lib/ls/routing.mjs';
 import { RPCClient } from './lib/ls/rpc.mjs';
+import { readImageFile, resolveAppDataDir } from './lib/media.mjs';
 import { discoverLanInterfaces, isPrivateIp, normalizeIp, SettingsStore } from './lib/network.mjs';
 import { startPanelHost } from './lib/panel_host.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
-import { resolveAppDataDir, TranscriptStore } from './lib/transcript.mjs';
-import { createTranscriptSubsystem } from './lib/transcript_routes.mjs';
 import { upgradeWebSocket } from './lib/ws.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +31,6 @@ const VERSION = '0.2.0';
 const APP_UI_PUBLIC_STATIC = {
   '/manifest.json': ['mobile/manifest.json', 'application/manifest+json; charset=utf-8'],
   '/icon.svg': ['mobile/icon.svg', 'image/svg+xml'],
-  '/mobile.css': ['mobile/mobile.css', 'text/css; charset=utf-8'],
   '/markdown.js': ['mobile/markdown.js', 'application/javascript; charset=utf-8'],
   '/app.js': ['mobile/app.js', 'application/javascript; charset=utf-8'],
 };
@@ -65,7 +62,6 @@ export function createRemoteHub({
   appDataDir = resolveAppDataDir(),
   lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || '',
   csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '',
-  defaultProjectId = process.env.ANTIGRAVITY_PROJECT_ID || '',
   listenHost = '0.0.0.0',
   portOverride = null,
   lsOptions = {},
@@ -75,8 +71,7 @@ export function createRemoteHub({
     settingsStore.data.port = portOverride;
   }
 
-  const transcriptStore = new TranscriptStore(appDataDir);
-  const bridge = new AntigravityBridge(transcriptStore, { lsAddress, csrfToken, defaultProjectId });
+  const bridge = new AntigravityBridge({ lsAddress, csrfToken });
 
   const lsDiscovery = new LSDiscovery({
     seed: seedInstanceFromEnv(lsAddress, csrfToken),
@@ -154,16 +149,21 @@ export function createRemoteHub({
     );
   }
 
-  const transcriptSubsystem = createTranscriptSubsystem({
-    baseDir: __dirname,
-    version: VERSION,
-    appDataDir,
-    auth,
-    bridge,
-    settingsStore,
-    transcriptStore,
-    handleExchangePairing,
-  });
+  function serveBrainMedia(res, url, extraRoots = []) {
+    const target = url.searchParams.get('path') || url.searchParams.get('uri') || '';
+    const media = readImageFile(appDataDir, target, { extraRoots });
+    if (!media) return sendJson(res, 404, { error: 'Media not found' });
+    const headers = {
+      'Content-Type': media.mime,
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (media.isSvg) {
+      headers['Content-Security-Policy'] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+    }
+    res.writeHead(200, headers);
+    res.end(media.data);
+  }
 
   function onlineDeviceIds() {
     const ids = new Set();
@@ -230,12 +230,9 @@ export function createRemoteHub({
     const port = lanState.running ? lanState.listenPort : settings.port;
     const baseUrl = `http://${net.activeIp}:${port}`;
     const pairing = auth.getPairingInfo();
-    const isDirectMode = settings.mode === 'porta_ui';
-    const pairUrl = isDirectMode
-      ? `${baseUrl}/__aglr/pair#${pairing.token}`
-      : `${baseUrl}/pair#${pairing.token}`;
+    const pairUrl = `${baseUrl}/__aglr/pair#${pairing.token}`;
 
-    if (isDirectMode && !lsProbeInFlight && Date.now() - lsStatus.checkedAt > 5000) {
+    if (!lsProbeInFlight && Date.now() - lsStatus.checkedAt > 5000) {
       refreshLsStatus(false).catch(() => {});
     }
 
@@ -260,19 +257,12 @@ export function createRemoteHub({
         qrSvg: qrToSvg(pairUrl, { margin: 3, dark: '#0f172a', light: '#ffffff' }),
       },
       devices: auth.listDevices(onlineDeviceIds()),
-      bridge: bridge.getBridgeStatus(),
+      diagnostics: {
+        conversationService: bridge.getStatus(),
+        appDataDir,
+      },
     };
   }
-
-  bridge.on('bridge_changed', (status) => {
-    const msg = { type: 'bridge_status', bridge: status };
-    for (const client of wsClients) {
-      if (!client.closed) client.sendJson(msg);
-    }
-  });
-
-  const pollTimer = setInterval(() => transcriptSubsystem.pollAllWatchers(), 350);
-  pollTimer.unref?.();
 
   const keepaliveTimer = setInterval(() => {
     const now = Date.now();
@@ -316,7 +306,7 @@ export function createRemoteHub({
     const method = (req.method || 'GET').toUpperCase();
 
     if (method === 'GET' && pathname === '/__aglr/ping') {
-      return sendJson(res, 200, { ok: true, version: VERSION, mode: settings.mode, serverTime: Date.now() });
+      return sendJson(res, 200, { ok: true, version: VERSION, serverTime: Date.now() });
     }
     if (method === 'GET' && pathname === '/__aglr/pair') {
       return sendGatewayPairPage(res);
@@ -325,7 +315,6 @@ export function createRemoteHub({
       const device = auth.authenticateRequest(req, url);
       return sendJson(res, 200, {
         authenticated: Boolean(device),
-        mode: settings.mode,
         device: device ? { id: device.id, name: device.name, ip: device.ip } : null,
       });
     }
@@ -338,48 +327,42 @@ export function createRemoteHub({
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': auth.buildClearCookie() });
     }
 
-    // ---- Direct Language Server Mobile UI Mode (`porta_ui`) ----
-    if (settings.mode === 'porta_ui') {
-      if (method === 'GET') {
-        const asset = resolveStaticAsset(pathname);
-        if (asset) {
-          const [relFile, mime] = asset;
-          try {
-            const content = readFileSync(join(__dirname, relFile));
-            return sendText(res, 200, content, mime);
-          } catch {
-            return sendText(res, 404, 'Not found', 'text/plain; charset=utf-8');
-          }
+    if (method === 'GET') {
+      const asset = resolveStaticAsset(pathname);
+      if (asset) {
+        const [relFile, mime] = asset;
+        try {
+          const content = readFileSync(join(__dirname, relFile));
+          return sendText(res, 200, content, mime);
+        } catch {
+          return sendText(res, 404, 'Not found', 'text/plain; charset=utf-8');
         }
-      }
-
-      const device = auth.authenticateRequest(req, url);
-      if (pathname === '/api' || pathname.startsWith('/api/')) {
-        if (!device) {
-          return sendJson(res, 401, { error: '未配对或登录已失效，请访问 /__aglr/pair 扫码配对' });
-        }
-        if (method === 'GET' && (pathname === '/api/media' || pathname === '/api/files')) {
-          return transcriptSubsystem.serveBrainMedia(res, url, lsApi.getKnownWorkspacePaths());
-        }
-        const handled = await lsApi.handleRequest(req, res, url);
-        if (!handled) sendJson(res, 404, { error: 'Not found' });
-        return;
-      }
-
-      if (!device) {
-        return sendGatewayPairPage(res);
-      }
-
-      try {
-        const html = readFileSync(join(__dirname, 'mobile', 'app.html'));
-        return sendText(res, 200, html, 'text/html; charset=utf-8');
-      } catch {
-        return sendText(res, 500, 'Mobile UI page missing', 'text/plain; charset=utf-8');
       }
     }
 
-    // ---- Built-in Transcript PWA Mode ----
-    return transcriptSubsystem.handleBuiltinHttp(req, res, url, remoteIp);
+    const device = auth.authenticateRequest(req, url);
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      if (!device) {
+        return sendJson(res, 401, { error: '未配对或登录已失效，请访问 /__aglr/pair 扫码配对' });
+      }
+      if (method === 'GET' && (pathname === '/api/media' || pathname === '/api/files')) {
+        return serveBrainMedia(res, url, lsApi.getKnownWorkspacePaths());
+      }
+      const handled = await lsApi.handleRequest(req, res, url);
+      if (!handled) sendJson(res, 404, { error: 'Not found' });
+      return;
+    }
+
+    if (!device) {
+      return sendGatewayPairPage(res);
+    }
+
+    try {
+      const html = readFileSync(join(__dirname, 'mobile', 'app.html'));
+      return sendText(res, 200, html, 'text/html; charset=utf-8');
+    } catch {
+      return sendText(res, 500, 'Mobile UI page missing', 'text/plain; charset=utf-8');
+    }
   }
 
   function handleLanUpgrade(req, socket, head) {
@@ -392,36 +375,8 @@ export function createRemoteHub({
     }
 
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-
-    if (settings.mode === 'porta_ui') {
-      const streamMatch = /^\/api\/conversations\/([^/]+)\/ws$/.exec(url.pathname);
-      if (!streamMatch) {
-        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-      const device = auth.authenticateRequest(req, url);
-      if (!device) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-
-      const client = upgradeWebSocket(req, socket, head, {
-        deviceId: device.id,
-        deviceName: device.name,
-        ip: remoteIp,
-        lsStream: true,
-      });
-      if (!client) return;
-
-      wsClients.add(client);
-      client.on('close', () => wsClients.delete(client));
-      lsApi.attachStream(client, decodeURIComponent(streamMatch[1]));
-      return;
-    }
-
-    if (url.pathname !== '/ws') {
+    const streamMatch = /^\/api\/conversations\/([^/]+)\/ws$/.exec(url.pathname);
+    if (!streamMatch) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -438,41 +393,12 @@ export function createRemoteHub({
       deviceId: device.id,
       deviceName: device.name,
       ip: remoteIp,
-      subscribedConvId: '',
     });
     if (!client) return;
 
     wsClients.add(client);
-    client.sendJson({
-      type: 'welcome',
-      version: VERSION,
-      device: { id: device.id, name: device.name },
-      bridge: bridge.getBridgeStatus(),
-      allowDesktopSend: settingsStore.get().allowDesktopSend,
-      serverTime: Date.now(),
-    });
-
-    client.on('message', (raw) => {
-      let msg;
-      try {
-        msg = JSON.parse(raw);
-      } catch {
-        return;
-      }
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'ping') {
-        client.sendJson({ type: 'pong', ts: msg.ts, serverTs: Date.now() });
-      } else if (msg.type === 'subscribe') {
-        transcriptSubsystem.subscribeClient(client, msg.conversationId, msg.afterStepIndex);
-      } else if (msg.type === 'unsubscribe') {
-        transcriptSubsystem.unsubscribeClient(client);
-      }
-    });
-
-    client.on('close', () => {
-      transcriptSubsystem.unsubscribeClient(client);
-      wsClients.delete(client);
-    });
+    client.on('close', () => wsClients.delete(client));
+    lsApi.attachStream(client, decodeURIComponent(streamMatch[1]));
   }
 
   function startLanServer() {
@@ -507,7 +433,6 @@ export function createRemoteHub({
       client.close(1001, 'LAN server stopped');
     }
     wsClients.clear();
-    transcriptSubsystem.clearWatchers();
 
     if (!lanServer) {
       lanState.running = false;
@@ -528,13 +453,6 @@ export function createRemoteHub({
     const prev = settingsStore.get();
     const next = settingsStore.update({ ...(patch || {}) });
     const portChanged = prev.port !== next.port;
-    const modeChanged = prev.mode !== next.mode;
-
-    if (modeChanged) {
-      for (const client of [...wsClients]) {
-        if (client.meta.lsStream) client.close(1001, 'Mode changed');
-      }
-    }
 
     if (!next.enabled) {
       await stopLanServer();
@@ -543,23 +461,14 @@ export function createRemoteHub({
       await startLanServer();
     }
 
-    if (next.mode === 'porta_ui' && (modeChanged || !lsStatus.checkedAt)) {
+    if (!lsStatus.checkedAt) {
       await refreshLsStatus(true);
     }
 
-    const msg = {
-      type: 'bridge_status',
-      bridge: bridge.getBridgeStatus(),
-      allowDesktopSend: next.allowDesktopSend,
-    };
-    for (const client of wsClients) {
-      if (!client.closed) client.sendJson(msg);
-    }
     return getPanelState();
   }
 
   async function destroy() {
-    clearInterval(pollTimer);
     clearInterval(keepaliveTimer);
     await stopLanServer();
   }
@@ -568,7 +477,6 @@ export function createRemoteHub({
     auth,
     bridge,
     settingsStore,
-    transcriptStore,
     getPanelState,
     startLanServer,
     stopLanServer,
@@ -587,8 +495,6 @@ export function createRemoteHub({
       auth.revokeAll();
       return getPanelState();
     },
-    heartbeatPane: (data) => bridge.heartbeatPane(data),
-    ackPaneCommand: (data) => ({ ok: bridge.ackPaneCommand(data?.id, data?.result) }),
   };
 }
 

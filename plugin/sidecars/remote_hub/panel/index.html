@@ -46,45 +46,8 @@
       <p class="hint">扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。</p>
     </section>
 
-    <!-- Mode Switcher Card -->
-    <section class="card mode-card">
-      <div class="row-between" style="margin-bottom:8px">
-        <span class="section-label">运行模式</span>
-        <span class="badge" id="mode-badge">内置官方</span>
-      </div>
-      <div class="segmented" role="tablist" aria-label="运行模式">
-        <button type="button" class="seg-btn" data-mode="porta_ui" id="mode-btn-porta_ui">实时直连（推荐）</button>
-        <button type="button" class="seg-btn active" data-mode="builtin" id="mode-btn-builtin">内置官方只读</button>
-      </div>
-      <p class="desc" id="mode-desc" style="margin-top:8px">
-        使用官方 ConversationService 与本地只读日志同步，无需额外服务。
-      </p>
-    </section>
-
-    <!-- Desktop Bridge Card (builtin mode) -->
-    <section class="card" id="card-bridge">
-      <div class="row-between">
-        <div>
-          <div class="section-label">桌面会话桥接</div>
-          <div class="desc" id="bridge-desc">检测中…</div>
-        </div>
-        <span class="badge" id="bridge-badge">待连接</span>
-      </div>
-      <div class="divider"></div>
-      <label class="toggle-row">
-        <div>
-          <div class="row-title">允许手机向当前桌面会话续发消息</div>
-          <div class="desc">通过官方 Sidecar 面板桥接，保持本面板打开即可直接续聊</div>
-        </div>
-        <span class="switch">
-          <input type="checkbox" id="toggle-desktop-send">
-          <span class="switch-track"></span>
-        </span>
-      </label>
-    </section>
-
-    <!-- Language Server Card (real-time mode) -->
-    <section class="card hidden" id="card-ls">
+    <!-- Language Server Card -->
+    <section class="card" id="card-ls">
       <div class="row-between">
         <div>
           <div class="section-label">Antigravity Language Server</div>

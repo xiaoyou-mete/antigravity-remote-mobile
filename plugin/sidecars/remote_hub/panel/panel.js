@@ -95,7 +95,6 @@
     }
 
     $('toggle-enabled').checked = Boolean(st.settings.enabled);
-    $('toggle-desktop-send').checked = Boolean(st.settings.allowDesktopSend);
     $('toggle-strict-lan').checked = Boolean(st.settings.strictLanOnly);
 
     const qrSection = $('qr-section');
@@ -104,18 +103,6 @@
     $('pin-code').textContent = st.pairing.pin.replace(/(\d{3})(\d{3})/, '$1 $2');
     $('lan-url').textContent = st.lan.baseUrl;
     $('qr-ttl').textContent = `${st.pairing.remainingSec}s 后自动刷新`;
-
-    const mode = st.settings.mode || 'builtin';
-    const isDirect = mode === 'porta_ui';
-    $('mode-btn-porta_ui').classList.toggle('active', isDirect);
-    $('mode-btn-builtin').classList.toggle('active', mode === 'builtin');
-    $('mode-badge').className = isDirect ? 'badge ok' : 'badge';
-    $('mode-badge').textContent = isDirect ? '实时直连' : '内置官方';
-    $('mode-desc').textContent = isDirect
-      ? '手机访问本插件自研轻量实时 UI（原生气泡 / 逐字流 / 远程审批），由插件内置直连 Antigravity Language Server，无需外部服务。'
-      : '使用官方 ConversationService 与本地只读日志同步，无需额外服务。';
-    $('card-bridge').classList.toggle('hidden', isDirect);
-    $('card-ls').classList.toggle('hidden', !isDirect);
 
     // Language Server card
     const ls = st.ls || {};
@@ -136,26 +123,6 @@
       lsBadge.className = 'badge';
       lsBadge.textContent = '待检测';
       lsDesc.textContent = '尚未检测 Language Server 状态';
-    }
-
-    // Desktop bridge card
-    const dp = st.bridge.desktopPane;
-    const badge = $('bridge-badge');
-    const desc = $('bridge-desc');
-    if (dp.online && dp.canSendMessage) {
-      badge.className = 'badge ok';
-      badge.textContent = '已就绪';
-      desc.textContent = dp.conversationId
-        ? `已绑定当前会话 (${dp.conversationId.slice(0, 8)}…)，手机可直接续发消息`
-        : '面板在线，切换到任意会话后手机即可直接续聊';
-    } else if (dp.online) {
-      badge.className = 'badge';
-      badge.textContent = '只读模式';
-      desc.textContent = '当前环境未提供 agent.sendMessage 桥接，手机仍可实时查看和新建会话';
-    } else {
-      badge.className = 'badge';
-      badge.textContent = '等待面板';
-      desc.textContent = '在 Antigravity 桌面 App 中打开本面板即可激活双向续聊';
     }
 
     // Devices
@@ -201,19 +168,20 @@
     }
 
     // Diagnostics
-    const cs = st.bridge.conversationService;
+    const diag = st.diagnostics || {};
+    const cs = diag.conversationService || {};
     $('diag-grid').innerHTML = `
       <div class="diag-item">
         <div class="diag-key">ConversationService</div>
-        <div class="diag-val">${cs.available ? '✅ 已直连' : cs.configured ? '⏳ 待首调' : '📂 磁盘回退'}</div>
+        <div class="diag-val">${cs.available ? '✅ 已直连' : cs.configured ? '⏳ 待首调' : '⚪ 未配置'}</div>
       </div>
       <div class="diag-item">
-        <div class="diag-key">Aux Pane 桥接</div>
-        <div class="diag-val">${dp.online ? '✅ 在线' : '⚪ 离线'}</div>
+        <div class="diag-key">Language Server</div>
+        <div class="diag-val">${ls.ok ? `✅ ${ls.count} 个实例` : ls.checkedAt ? '⚠️ 未发现' : '⏳ 检测中'}</div>
       </div>
       <div class="diag-item">
         <div class="diag-key">会话目录 (brain)</div>
-        <div class="diag-val">${esc(st.bridge.appDataDir)}</div>
+        <div class="diag-val">${esc(diag.appDataDir || '')}</div>
       </div>
       <div class="diag-item">
         <div class="diag-key">在线移动连接</div>
@@ -228,79 +196,6 @@
       render(st);
     } catch {
       // retry on next tick
-    }
-  }
-
-  // ---- Official Antigravity Aux Pane Bridge Heartbeat ----
-  // Keeps the backend aware of the currently open desktop conversation and executes
-  // authenticated mobile commands through official `window.sidecar` host methods.
-  async function getWorkspaceUrisSafe() {
-    try {
-      if (typeof window.sidecar?.getWorkspaceUris === 'function') {
-        const uris = await window.sidecar.getWorkspaceUris();
-        return Array.isArray(uris) ? uris : [];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  }
-
-  function currentConversationId() {
-    const rawSearch =
-      (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
-      location.search;
-    const params = new URLSearchParams(rawSearch);
-    return window.sidecar?.conversationId || params.get('conversationId') || '';
-  }
-
-  async function executeBridgeCommand(cmd) {
-    try {
-      if (cmd.type === 'send_message') {
-        const sendFn = window.sidecar?.agent?.sendMessage;
-        if (typeof sendFn !== 'function') {
-          return { ok: false, error: '当前桌面端版本未暴露 window.sidecar.agent.sendMessage' };
-        }
-        await sendFn.call(window.sidecar.agent, cmd.payload.text);
-        showToast('已接收手机续发消息');
-        return { ok: true };
-      }
-      if (cmd.type === 'toggle_conversation') {
-        const toggleFn = window.sidecar?.ui?.toggleConversation;
-        if (typeof toggleFn !== 'function') {
-          return { ok: false, error: '当前桌面端未暴露 toggleConversation' };
-        }
-        await toggleFn.call(window.sidecar.ui, cmd.payload.conversationId);
-        return { ok: true };
-      }
-      return { ok: false, error: `Unknown command: ${cmd.type}` };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || err) };
-    }
-  }
-
-  let heartbeatBusy = false;
-  async function runHeartbeat() {
-    if (heartbeatBusy) return;
-    heartbeatBusy = true;
-    try {
-      const payload = {
-        conversationId: currentConversationId(),
-        workspaceUris: await getWorkspaceUrisSafe(),
-        canSendMessage: typeof window.sidecar?.agent?.sendMessage === 'function',
-        canToggleConversation: typeof window.sidecar?.ui?.toggleConversation === 'function',
-      };
-      const res = await apiPost('/api/panel/heartbeat', payload);
-      if (Array.isArray(res?.commands) && res.commands.length) {
-        for (const cmd of res.commands) {
-          const result = await executeBridgeCommand(cmd);
-          await apiPost('/api/panel/command-ack', { id: cmd.id, result });
-        }
-      }
-    } catch {
-      // retry next interval
-    } finally {
-      heartbeatBusy = false;
     }
   }
 
@@ -328,11 +223,6 @@
     showToast(e.target.checked ? '局域网服务已开启' : '局域网服务已暂停');
   });
 
-  $('toggle-desktop-send').addEventListener('change', async (e) => {
-    const st = await apiPost('/api/panel/settings', { allowDesktopSend: e.target.checked });
-    render(st);
-  });
-
   $('toggle-strict-lan').addEventListener('change', async (e) => {
     const st = await apiPost('/api/panel/settings', { strictLanOnly: e.target.checked });
     render(st);
@@ -343,16 +233,6 @@
     render(st);
     showToast(`已切换局域网 IP 为 ${e.target.value}`);
   });
-
-  // Mode switcher
-  for (const mode of ['porta_ui', 'builtin']) {
-    $(`mode-btn-${mode}`).addEventListener('click', async () => {
-      if (latestState?.settings?.mode === mode) return;
-      const st = await apiPost('/api/panel/settings', { mode });
-      render(st);
-      showToast(mode === 'porta_ui' ? '已切换到「实时直连」模式' : '已切换回「内置官方只读」模式');
-    });
-  }
 
   $('btn-probe-ls').addEventListener('click', async () => {
     const st = await apiPost('/api/panel/probe-ls', {});
@@ -385,9 +265,7 @@
     showToast('已踢出设备');
   });
 
-  // Boot loops
-  runHeartbeat();
+  // Boot loop
   refreshState();
-  setInterval(runHeartbeat, 800);
   setInterval(refreshState, 2000);
 })();

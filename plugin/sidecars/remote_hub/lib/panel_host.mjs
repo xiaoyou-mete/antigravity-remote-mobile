@@ -50,8 +50,6 @@ export async function startPanelHost(hub, baseDir) {
       },
       'POST'
     );
-    app.api('/api/panel/heartbeat', (data) => hub.heartbeatPane(data || {}), 'POST');
-    app.api('/api/panel/command-ack', (data) => hub.ackPaneCommand(data || {}), 'POST');
 
     app.run();
     return;
@@ -82,8 +80,6 @@ export async function startPanelHost(hub, baseDir) {
       if (url.pathname === '/api/panel/revoke') {
         return sendJson(res, 200, body.all ? hub.revokeAll() : hub.revokeDevice(String(body.deviceId || '')));
       }
-      if (url.pathname === '/api/panel/heartbeat') return sendJson(res, 200, hub.heartbeatPane(body));
-      if (url.pathname === '/api/panel/command-ack') return sendJson(res, 200, hub.ackPaneCommand(body));
     }
     sendJson(res, 404, { error: 'Not found' });
   });

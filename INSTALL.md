@@ -1,6 +1,6 @@
 # Antigravity LAN Remote 安装与体验说明
 
-这是一款运行在 **Antigravity 桌面 App** 内的局域网手机远控插件，通过手机浏览器直接扫码连接本机（零外网中转），支持实时流式输出、原生消息气泡以及命令 / 文件 / 工具 / 提问远程审批。
+这是一款运行在 **Antigravity 桌面 App** 内的局域网手机远控插件，通过手机浏览器直接扫码直连本机 Language Server（零外网中转），支持实时流式输出、原生消息气泡以及命令 / 文件 / 工具 / 提问远程审批。
 
 ---
 
@@ -43,9 +43,7 @@ bash install.sh
 1. 打开 **Antigravity 桌面 App**，进入 **Plugins → Installed**，找到 **LAN Remote** 并开启开关。
    - 如果列表里还没看到 **LAN Remote**，完全退出并重启一次桌面 App 后再查看。
 2. 打开任意会话，点击右侧辅助栏的 **`+`**，选择 **LAN Remote** 打开管理面板。
-3. **切换运行模式（重要）**：
-   - 在面板的「运行模式」中，把默认的「内置官方只读」切换为 **「实时直连（推荐）」**。
-   - 点击 **「测试连通」**，确认状态显示已发现本机 Language Server（请保持桌面 App 处于运行状态）。
+3. 点击 **「测试连通」**，确认状态显示已发现本机 Language Server（请保持桌面 App 处于运行状态）。
 4. 手机连接同一个 Wi-Fi，用系统相机或浏览器扫描面板上的二维码即可打开远控页面；如不方便扫码，也可在手机浏览器打开面板显示的地址并输入 6 位备用配对码。
 
 ---
@@ -62,10 +60,7 @@ bash install.sh
 - 确认 Antigravity 桌面 App 正在运行，并且插件是从桌面 App 内打开的。
 - 重启一次桌面 App 后再点 **「测试连通」**。
 
-### 3. 只能看不能发消息 / 没有审批卡片
-- 检查面板顶部的「运行模式」是否已切换为 **「实时直连（推荐）」**。默认的「内置官方只读」模式不包含实时流式和审批功能。
-
-### 4. 如何卸载
+### 3. 如何卸载
 - 在 Antigravity 桌面 App 的 **Plugins → Installed → LAN Remote** 中关闭/卸载，或直接删除：
   - macOS / Linux：`~/.gemini/config/plugins/lan-remote/`
   - Windows：`%USERPROFILE%\.gemini\config\plugins\lan-remote\`
@@ -75,4 +70,4 @@ bash install.sh
 ## 五、安全与许可说明
 
 - 插件默认仅放行私有局域网网段，二维码为 120 秒一次性有效令牌，配对后可在桌面面板查看在线设备并随时一键踢出或全部吊销。请**不要**将监听端口直接映射暴露到公网。
-- 「实时直连」模块（`lib/ls/`）移植自开源项目 [L1M80/porta](https://github.com/L1M80/porta)（MIT 协议，许可声明见 `plugin/sidecars/remote_hub/lib/ls/LICENSE.porta`），其依赖 Antigravity Language Server 的未公开内部接口；如你的桌面 App 版本与开发者不同导致异常，欢迎截图反馈。
+- 直连模块（`lib/ls/`）移植自开源项目 [L1M80/porta](https://github.com/L1M80/porta)（MIT 协议，许可声明见 `plugin/sidecars/remote_hub/lib/ls/LICENSE.porta`），其依赖 Antigravity Language Server 的未公开内部接口；如你的桌面 App 版本与开发者不同导致异常，欢迎截图反馈。
