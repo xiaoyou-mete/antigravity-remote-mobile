@@ -8,11 +8,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-import { loadPortaFrontendInVm, test } from './helpers.mjs';
+import { loadFrontendInVm, test } from './helpers.mjs';
 
 export async function runUiStreamTests() {
   await test('Desktop-parity streaming Markdown & timeline blocks: nested list code fences, live response field, WS overlap merge & step grouping', () => {
-    const sandbox = loadPortaFrontendInVm();
+    const sandbox = loadFrontendInVm();
     const renderMarkdown = sandbox.window.renderMarkdown;
     const {
       mergeWsStepsDelta,
@@ -43,7 +43,7 @@ export async function runUiStreamTests() {
     assert.ok(html.includes('<span class="hl-fl">-i</span>'));
 
     const unclosedHtml = renderMarkdown(
-      '> [!NOTE] 查看 [porta_app.js](file:///Volumes/proj/porta_app.js#L10-L20)\n\n```js\nconst x = "<script>alert(1)</script>";',
+      '> [!NOTE] 查看 [app.js](file:///Volumes/proj/app.js#L10-L20)\n\n```js\nconst x = "<script>alert(1)</script>";',
       { streaming: true }
     );
     assert.ok(unclosedHtml.includes('class="code-block is-streaming"'));
@@ -105,14 +105,14 @@ export async function runUiStreamTests() {
           ],
         },
       },
-      { type: 'CORTEX_STEP_TYPE_VIEW_FILE', viewFile: { absolutePathUri: 'file:///proj/porta_app.js', startLine: 1, endLine: 200 } },
+      { type: 'CORTEX_STEP_TYPE_VIEW_FILE', viewFile: { absolutePathUri: 'file:///proj/app.js', startLine: 1, endLine: 200 } },
       {
         type: 'CORTEX_STEP_TYPE_CODE_ACTION',
         codeAction: {
           description: '第一处修改',
           actionResult: {
             edit: {
-              absoluteUri: 'file:///proj/porta_app.js',
+              absoluteUri: 'file:///proj/app.js',
               diff: {
                 unifiedDiff: {
                   lines: [
@@ -139,7 +139,7 @@ export async function runUiStreamTests() {
           description: '第二处修改',
           actionResult: {
             edit: {
-              absoluteUri: 'file:///proj/porta_app.js',
+              absoluteUri: 'file:///proj/app.js',
               diff: {
                 unifiedDiff: {
                   lines: [{ type: 'UNIFIED_DIFF_LINE_TYPE_INSERT', text: 'const b = 2;' }],
@@ -216,7 +216,7 @@ export async function runUiStreamTests() {
 
     const fileCard = doneBuilt.blocks[3];
     assert.equal(fileCard.files.length, 2);
-    assert.equal(fileCard.files[0].fileName, 'porta_app.js');
+    assert.equal(fileCard.files[0].fileName, 'app.js');
     assert.equal(fileCard.files[0].adds, 2);
     assert.equal(fileCard.files[0].dels, 1);
     assert.equal(fileCard.files[1].fileName, 'mobile.css');
@@ -312,7 +312,7 @@ export async function runUiStreamTests() {
       codeAction: {
         actionResult: {
           edit: {
-            absoluteUri: 'file:///proj/porta_app.js',
+            absoluteUri: 'file:///proj/app.js',
             diff: { unifiedDiff: { lines: fullFileLines } },
           },
         },
@@ -560,12 +560,12 @@ export async function runUiStreamTests() {
   });
 
   await test('In-app confirm dialog replaces native browser confirm() for deleting conversations', async () => {
-    const htmlSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/porta_app.html', import.meta.url), 'utf-8');
-    const appSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/porta_app.js', import.meta.url), 'utf-8');
+    const htmlSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/app.html', import.meta.url), 'utf-8');
+    const appSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/app.js', import.meta.url), 'utf-8');
     assert.ok(htmlSrc.includes('id="confirm-dialog"'));
     assert.ok(htmlSrc.includes('id="confirm-btn-cancel"'));
     assert.ok(htmlSrc.includes('id="confirm-btn-ok"'));
-    assert.equal(/\bconfirm\s*\(/.test(appSrc), false, 'porta_app.js must not call native window.confirm()');
+    assert.equal(/\bconfirm\s*\(/.test(appSrc), false, 'app.js must not call native window.confirm()');
 
     const elements = new Map();
     const docListeners = new Map();
@@ -662,14 +662,14 @@ export async function runUiStreamTests() {
 
     const scripts = [
       '../plugin/sidecars/remote_hub/mobile/markdown.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_icons.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_models.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_diff.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_sidebar.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_timeline.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_stream.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_context.js',
-      '../plugin/sidecars/remote_hub/mobile/porta_app.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
     ];
     for (const rel of scripts) {
       vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
@@ -865,14 +865,14 @@ export async function runUiStreamTests() {
 
     const scripts = [
       '../plugin/sidecars/remote_hub/mobile/markdown.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_icons.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_models.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_diff.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_sidebar.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_timeline.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_stream.js',
-      '../plugin/sidecars/remote_hub/mobile/js/porta_context.js',
-      '../plugin/sidecars/remote_hub/mobile/porta_app.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
     ];
     for (const rel of scripts) {
       vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });

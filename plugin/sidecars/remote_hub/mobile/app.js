@@ -1,8 +1,8 @@
 /**
  * Antigravity LAN Remote Mobile Controller.
  *
- * Orchestrates modular components (`porta_icons.js`, `porta_models.js`,
- * `porta_diff.js`, `porta_sidebar.js`, `porta_stream.js`), WebSocket delta
+ * Orchestrates modular components (`icons.js`, `models.js`,
+ * `diff.js`, `sidebar.js`, `stream.js`), WebSocket delta
  * sync, Official Remote Control smart composer controls, and remote approvals.
  */
 (() => {
@@ -32,7 +32,7 @@
 
   const PAGE_SIZE = 100;
   const THEME_KEY = 'aglr_theme';
-  const MODEL_KEY = 'aglr_porta_model';
+  const MODEL_KEY = 'aglr_model';
   const COLLAPSED_GROUPS_KEY = 'aglr_collapsed_groups';
   const FEEDBACK_KEY = 'aglr_msg_feedback';
   const MAX_FEEDBACK_ENTRIES = 200;

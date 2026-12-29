@@ -30,19 +30,19 @@ import { upgradeWebSocket } from './lib/ws.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const VERSION = '0.2.0';
 
-const PORTA_UI_PUBLIC_STATIC = {
+const APP_UI_PUBLIC_STATIC = {
   '/manifest.json': ['mobile/manifest.json', 'application/manifest+json; charset=utf-8'],
   '/icon.svg': ['mobile/icon.svg', 'image/svg+xml'],
   '/mobile.css': ['mobile/mobile.css', 'text/css; charset=utf-8'],
   '/markdown.js': ['mobile/markdown.js', 'application/javascript; charset=utf-8'],
-  '/porta_app.js': ['mobile/porta_app.js', 'application/javascript; charset=utf-8'],
+  '/app.js': ['mobile/app.js', 'application/javascript; charset=utf-8'],
 };
 
 const MODULAR_ASSET_RE = /^\/(css|js)\/([a-zA-Z0-9_-]+)\.(css|js)$/;
 
-function resolvePortaStaticAsset(pathname) {
-  if (PORTA_UI_PUBLIC_STATIC[pathname]) {
-    return PORTA_UI_PUBLIC_STATIC[pathname];
+function resolveStaticAsset(pathname) {
+  if (APP_UI_PUBLIC_STATIC[pathname]) {
+    return APP_UI_PUBLIC_STATIC[pathname];
   }
   const m = MODULAR_ASSET_RE.exec(pathname);
   if (!m) return null;
@@ -341,7 +341,7 @@ export function createRemoteHub({
     // ---- Direct Language Server Mobile UI Mode (`porta_ui`) ----
     if (settings.mode === 'porta_ui') {
       if (method === 'GET') {
-        const asset = resolvePortaStaticAsset(pathname);
+        const asset = resolveStaticAsset(pathname);
         if (asset) {
           const [relFile, mime] = asset;
           try {
@@ -371,10 +371,10 @@ export function createRemoteHub({
       }
 
       try {
-        const html = readFileSync(join(__dirname, 'mobile', 'porta_app.html'));
+        const html = readFileSync(join(__dirname, 'mobile', 'app.html'));
         return sendText(res, 200, html, 'text/html; charset=utf-8');
       } catch {
-        return sendText(res, 500, 'Porta UI page missing', 'text/plain; charset=utf-8');
+        return sendText(res, 500, 'Mobile UI page missing', 'text/plain; charset=utf-8');
       }
     }
 

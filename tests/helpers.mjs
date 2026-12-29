@@ -22,19 +22,19 @@ export function getPassedCount() {
   return passed;
 }
 
-const PORTA_FRONTEND_SCRIPTS = [
+const FRONTEND_SCRIPTS = [
   '../plugin/sidecars/remote_hub/mobile/markdown.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_icons.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_models.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_diff.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_sidebar.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_timeline.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_stream.js',
-  '../plugin/sidecars/remote_hub/mobile/js/porta_context.js',
-  '../plugin/sidecars/remote_hub/mobile/porta_app.js',
+  '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+  '../plugin/sidecars/remote_hub/mobile/js/models.js',
+  '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+  '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+  '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+  '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+  '../plugin/sidecars/remote_hub/mobile/js/context.js',
+  '../plugin/sidecars/remote_hub/mobile/app.js',
 ];
 
-export function loadPortaFrontendInVm() {
+export function loadFrontendInVm() {
   const noopEl = () => ({
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {},
@@ -66,7 +66,7 @@ export function loadPortaFrontendInVm() {
     location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
   };
 
-  for (const rel of PORTA_FRONTEND_SCRIPTS) {
+  for (const rel of FRONTEND_SCRIPTS) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf-8');
     vm.runInNewContext(src, sandbox, { filename: rel });
   }

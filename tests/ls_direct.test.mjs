@@ -221,7 +221,7 @@ export async function runLsDirectTests() {
       const appHtmlRes = await fetch(`${base}/`, { headers: { Cookie: cookie } });
       assert.equal(appHtmlRes.status, 200);
       const appHtml = await appHtmlRes.text();
-      assert.ok(appHtml.includes('/porta_app.js'));
+      assert.ok(appHtml.includes('/app.js'));
       assert.ok(appHtml.includes('Antigravity LAN · 实时远控'));
       assert.ok(appHtml.includes('id="btn-model-picker"'));
       assert.ok(appHtml.includes('id="btn-effort-picker"'));
@@ -243,10 +243,10 @@ export async function runLsDirectTests() {
       assert.ok(!appHtml.includes('planner-toggle'));
 
       for (const cssRoute of [
-        '/css/porta_base.css',
-        '/css/porta_stream.css',
-        '/css/porta_cards.css',
-        '/css/porta_composer.css',
+        '/css/base.css',
+        '/css/stream.css',
+        '/css/cards.css',
+        '/css/composer.css',
       ]) {
         const cssRes = await fetch(`${base}${cssRoute}`);
         assert.equal(cssRes.status, 200, `Expected 200 for ${cssRoute}`);
@@ -254,20 +254,20 @@ export async function runLsDirectTests() {
       }
       for (const jsRoute of [
         '/markdown.js',
-        '/js/porta_icons.js',
-        '/js/porta_models.js',
-        '/js/porta_diff.js',
-        '/js/porta_sidebar.js',
-        '/js/porta_timeline.js',
-        '/js/porta_stream.js',
-        '/js/porta_context.js',
-        '/porta_app.js',
+        '/js/icons.js',
+        '/js/models.js',
+        '/js/diff.js',
+        '/js/sidebar.js',
+        '/js/timeline.js',
+        '/js/stream.js',
+        '/js/context.js',
+        '/app.js',
       ]) {
         const r = await fetch(`${base}${jsRoute}`);
         assert.equal(r.status, 200, `Expected 200 for ${jsRoute}`);
         assert.ok(r.headers.get('content-type')?.includes('application/javascript'));
       }
-      const jsRes = await fetch(`${base}/porta_app.js`);
+      const jsRes = await fetch(`${base}/app.js`);
       assert.ok((await jsRes.text()).includes('command-action'));
       // Non-existent modular asset returns 404 (never falls back to HTML)
       assert.equal((await fetch(`${base}/js/does_not_exist.js`)).status, 404);

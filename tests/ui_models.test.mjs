@@ -5,11 +5,11 @@
  */
 import assert from 'node:assert/strict';
 
-import { loadPortaFrontendInVm, test } from './helpers.mjs';
+import { loadFrontendInVm, test } from './helpers.mjs';
 
 export async function runUiModelsTests() {
   await test('Model grouping helper groups thinking/effort levels into desktop-style families', () => {
-    const sandbox = loadPortaFrontendInVm();
+    const sandbox = loadFrontendInVm();
     const {
       groupModelConfigs,
       buildModelTree,
@@ -203,7 +203,7 @@ export async function runUiModelsTests() {
   });
 
   await test('Model brand logos render for Gemini & Claude across picker, trigger, submenu, and quota', () => {
-    const sandbox = loadPortaFrontendInVm();
+    const sandbox = loadFrontendInVm();
     const { detectModelBrand, createModelController } = sandbox.window.AGLR.models;
 
     assert.equal(detectModelBrand('Gemini Neon (High)'), 'gemini');
