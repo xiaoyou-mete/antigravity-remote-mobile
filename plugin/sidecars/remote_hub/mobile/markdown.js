@@ -11,6 +11,12 @@
  *  - Streaming-friendly handling of unclosed code fences + LRU render cache
  */
 (() => {
+  const AGLR = (window.AGLR = window.AGLR || {});
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
   const COPY_ICON_SVG =
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.9"/></svg>';
 
@@ -198,7 +204,7 @@
       `<div class="code-block${unclosed ? ' is-streaming' : ''}">` +
       `<div class="code-head">` +
       `<span class="code-lang">${escHtml(displayLang)}</span>` +
-      `<button type="button" class="code-copy" data-copy-code="1" title="复制代码" aria-label="复制代码">${COPY_ICON_SVG}</button>` +
+      `<button type="button" class="code-copy" data-copy-code="1" title="${escHtml(t('复制代码'))}" aria-label="${escHtml(t('复制代码'))}">${COPY_ICON_SVG}</button>` +
       `</div>` +
       `<pre><code>${highlightCode(rawCode, label)}</code></pre>` +
       `</div>`

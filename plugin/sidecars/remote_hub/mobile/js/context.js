@@ -5,6 +5,11 @@
  */
 (() => {
   const AGLR = (window.AGLR = window.AGLR || {});
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
 
   const RASTER_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
   const TRANSCODE_IMAGE_TYPES = new Set(['image/heic', 'image/heif', 'image/bmp', 'image/avif', 'image/tiff']);
@@ -87,7 +92,7 @@
         const res = String(reader.result || '');
         resolve(res.split(',')[1] || '');
       };
-      reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+      reader.onerror = () => reject(reader.error || new Error(t('读取文件失败')));
       reader.readAsDataURL(blob);
     });
   }
@@ -102,7 +107,7 @@
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
-        reject(new Error(`无法解析图片：${file.name}`));
+        reject(new Error(t('无法解析图片：{name}', { name: file.name })));
       };
       img.src = url;
     });
@@ -111,7 +116,7 @@
   function canvasToBlob(canvas, mimeType, quality) {
     return new Promise((resolve, reject) => {
       canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('图片压缩失败'))),
+        (blob) => (blob ? resolve(blob) : reject(new Error(t('图片压缩失败')))),
         mimeType,
         quality
       );
@@ -129,7 +134,7 @@
 
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('浏览器不支持图片压缩');
+    if (!ctx) throw new Error(t('浏览器不支持图片压缩'));
 
     for (const scale of SCALE_STEPS) {
       const width = Math.max(1, Math.round(baseW * scale));
@@ -154,7 +159,12 @@
         }
       }
     }
-    throw new Error(`图片 ${file.name} 超过 ${formatAttachmentBytes(MAX_IMAGE_BYTES)}，请换一张较小的图片`);
+    throw new Error(
+      t('图片 {name} 超过 {size}，请换一张较小的图片', {
+        name: file.name,
+        size: formatAttachmentBytes(MAX_IMAGE_BYTES),
+      })
+    );
   }
 
   async function prepareContextFile(file) {
@@ -162,7 +172,7 @@
       const mimeType = inferImageMimeType(file) || 'image/png';
       if (PASSTHROUGH_IMAGE_TYPES.has(mimeType)) {
         if (file.size > MAX_IMAGE_BYTES) {
-          throw new Error(`${file.name} 超过 ${formatAttachmentBytes(MAX_IMAGE_BYTES)}`);
+          throw new Error(t('{name} 超过 {size}', { name: file.name, size: formatAttachmentBytes(MAX_IMAGE_BYTES) }));
         }
         return {
           kind: 'image',
@@ -188,7 +198,12 @@
 
     if (isLikelyTextFile(file)) {
       if (file.size > MAX_TEXT_FILE_BYTES) {
-        throw new Error(`文本文件 ${file.name} 超过 ${formatAttachmentBytes(MAX_TEXT_FILE_BYTES)} 限制`);
+        throw new Error(
+          t('文本文件 {name} 超过 {size} 限制', {
+            name: file.name,
+            size: formatAttachmentBytes(MAX_TEXT_FILE_BYTES),
+          })
+        );
       }
       const text = await file.text();
       return {
@@ -200,7 +215,11 @@
       };
     }
 
-    throw new Error(`暂不支持该文件格式：${file.name || file.type || '未知类型'}（支持图片及常见代码/文本文件）`);
+    throw new Error(
+      t('暂不支持该文件格式：{name}（支持图片及常见代码/文本文件）', {
+        name: file.name || file.type || t('未知类型'),
+      })
+    );
   }
 
   /**
@@ -238,7 +257,7 @@
     const items = finalText
       ? [{ type: 'text', text: finalText }]
       : media.length
-        ? [{ type: 'text', text: '请查看附加的图片。' }]
+        ? [{ type: 'text', text: t('请查看附加的图片。') }]
         : [];
 
     const displayText =
@@ -269,7 +288,7 @@
             return `
               <div class="att-thumb" data-att-id="${esc(att.id)}">
                 <img src="${esc(src)}" data-preview-src="${esc(src)}" alt="${esc(att.name)}">
-                <button type="button" class="att-remove" data-remove-att="${esc(att.id)}" aria-label="移除图片">${CTX_ICONS.close}</button>
+                <button type="button" class="att-remove" data-remove-att="${esc(att.id)}" aria-label="${esc(t('移除图片'))}">${CTX_ICONS.close}</button>
               </div>`;
           }
           return `
@@ -277,12 +296,12 @@
               <span class="att-file-ic">${CTX_ICONS.paperclip}</span>
               <span class="att-file-name">${esc(att.name)}</span>
               <span class="att-file-size">${esc(formatAttachmentBytes(att.bytes))}</span>
-              <button type="button" class="att-chip-remove" data-remove-att="${esc(att.id)}" aria-label="移除文件">${CTX_ICONS.close}</button>
+              <button type="button" class="att-chip-remove" data-remove-att="${esc(att.id)}" aria-label="${esc(t('移除文件'))}">${CTX_ICONS.close}</button>
             </div>`;
         })
         .join('');
       const loadingHtml = processing
-        ? '<div class="att-processing-chip" role="status">正在处理图片…</div>'
+        ? `<div class="att-processing-chip" role="status">${esc(t('正在处理图片…'))}</div>`
         : '';
       wrap.innerHTML = itemsHtml + loadingHtml;
       onAttachmentsChanged?.();
@@ -299,13 +318,13 @@
               <span class="ctx-row-ic">${CTX_ICONS.slash}</span>
               <span class="ctx-row-stack">
                 <span class="ctx-row-title">${esc(a.cmd)}</span>
-                <span class="ctx-row-desc">${esc(a.desc)}</span>
+                <span class="ctx-row-desc">${esc(t(a.desc))}</span>
               </span>
             </button>`
         ).join('');
         body.innerHTML = `
           <div class="mp-subhead">
-            <button type="button" class="mp-back" data-ctx-back="1">‹ 返回</button>
+            <button type="button" class="mp-back" data-ctx-back="1">${esc(t('‹ 返回'))}</button>
             <span class="mp-subhead-title">Actions</span>
           </div>
           ${rows}`;
@@ -313,14 +332,14 @@
       }
 
       body.innerHTML = `
-        <div class="ctx-menu-head">添加上下文</div>
+        <div class="ctx-menu-head">${esc(t('添加上下文'))}</div>
         <label for="context-image-input" class="ctx-row" data-ctx-close="1" role="menuitem">
           <span class="ctx-row-ic">${CTX_ICONS.image}</span>
-          <span class="ctx-row-title">图片 / 相册</span>
+          <span class="ctx-row-title">${esc(t('图片 / 相册'))}</span>
         </label>
         <label for="context-file-input" class="ctx-row" data-ctx-close="1" role="menuitem">
           <span class="ctx-row-ic">${CTX_ICONS.paperclip}</span>
-          <span class="ctx-row-title">文件</span>
+          <span class="ctx-row-title">${esc(t('文件'))}</span>
         </label>
         <button type="button" class="ctx-row" data-ctx-action="mentions" role="menuitem">
           <span class="ctx-row-ic">${CTX_ICONS.at}</span>
@@ -384,13 +403,13 @@
         for (const file of files) {
           try {
             if (isImageFile(file) && imgCount >= MAX_IMAGE_COUNT) {
-              showToast?.(`单条消息最多附加 ${MAX_IMAGE_COUNT} 张图片`);
+              showToast?.(t('单条消息最多附加 {count} 张图片', { count: MAX_IMAGE_COUNT }));
               continue;
             }
             const prepared = await prepareContextFile(file);
             if (prepared.kind === 'image') {
               if (totalImgBytes + prepared.bytes > MAX_TOTAL_IMAGE_BYTES) {
-                showToast?.(`图片总大小不能超过 ${formatAttachmentBytes(MAX_TOTAL_IMAGE_BYTES)}`);
+                showToast?.(t('图片总大小不能超过 {size}', { size: formatAttachmentBytes(MAX_TOTAL_IMAGE_BYTES) }));
                 continue;
               }
               totalImgBytes += prepared.bytes;
@@ -401,7 +420,7 @@
               ...prepared,
             });
           } catch (err) {
-            showToast?.(err?.message || '添加附件失败');
+            showToast?.(err?.message || t('添加附件失败'));
           }
         }
       } finally {

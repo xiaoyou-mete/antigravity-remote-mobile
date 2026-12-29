@@ -4,6 +4,7 @@
  * 5h + weekly) quota bucket resolution.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { loadFrontendInVm, test } from './helpers.mjs';
 
@@ -339,5 +340,45 @@ export async function runUiModelsTests() {
     ctrl.renderModelPicker();
     assert.equal(elems['model-popover'].attrs.role, 'menu');
     assert.ok(elems['model-popover-body'].innerHTML.includes('data-mp-open-usage="1"'));
+  });
+
+  await test('i18n supports zh-CN & English with interpolation, switching, and HTML wiring', () => {
+    const sandbox = loadFrontendInVm();
+    const { i18n } = sandbox.window.AGLR;
+    assert.ok(i18n);
+
+    // Default fallback without navigator is Chinese source copy
+    assert.equal(i18n.lang, 'zh-CN');
+    assert.equal(i18n.t('删除会话'), '删除会话');
+    assert.equal(
+      i18n.t('确定删除会话「{title}」吗？删除后无法恢复。', { title: 'Demo' }),
+      '确定删除会话「Demo」吗？删除后无法恢复。'
+    );
+
+    // Switch to English
+    assert.equal(i18n.setLang('en'), 'en');
+    assert.equal(i18n.lang, 'en');
+    assert.equal(i18n.t('删除会话'), 'Delete chat');
+    assert.equal(
+      i18n.t('确定删除会话「{title}」吗？删除后无法恢复。', { title: 'Demo' }),
+      'Delete chat "Demo"? This cannot be undone.'
+    );
+    assert.equal(i18n.t('已连接 {count} 个 Language Server', { count: 2 }), 'Connected to 2 Language Server(s)');
+    assert.equal(i18n.t('思考了 {duration}', { duration: '1.2s' }), 'Thought for 1.2s');
+    assert.equal(i18n.t('未知 key'), '未知 key');
+
+    // Toggle back to Chinese
+    assert.equal(i18n.toggleLang(), 'zh-CN');
+    assert.equal(i18n.t('查看额度'), '查看额度');
+
+    // Language normalization & detection
+    assert.equal(i18n.translate('en', '复制命令'), 'Copy command');
+    assert.equal(i18n.translate('zh-CN', '复制命令'), '复制命令');
+
+    const appHtml = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/app.html', import.meta.url), 'utf-8');
+    assert.ok(appHtml.includes('/js/i18n.js'));
+    assert.ok(appHtml.includes('data-lang-toggle="1"'));
+    assert.ok(appHtml.includes('data-i18n="新建会话"'));
+    assert.ok(appHtml.includes('data-i18n-placeholder="搜索会话或项目…"'));
   });
 }

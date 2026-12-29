@@ -15,6 +15,11 @@
   } = AGLR.utils;
   const { FILE_EDIT_TOOL_NAMES, computeLineDiff, extractFileChangeFromStep } = AGLR.diff;
   const { isVisibleConversation, groupConversations } = AGLR.sidebar;
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
 
   const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message']);
   const ACTIVE_STEP_STATUSES = new Set([
@@ -190,13 +195,13 @@
       step.metadata?.toolSummary ||
       (toolName === 'invoke_subagent'
         ? items.length > 1
-          ? `调用 ${items.length} 个子代理`
-          : `子代理 · ${items[0]?.role || 'Subagent'}`
+          ? t('调用 {count} 个子代理', { count: items.length })
+          : t('子代理 · {role}', { role: items[0]?.role || 'Subagent' })
         : toolName === 'send_message'
-          ? `消息 · ${items[0]?.role || 'Subagent'}`
+          ? t('消息 · {role}', { role: items[0]?.role || 'Subagent' })
           : toolName === 'define_subagent'
-            ? `定义子代理 · ${items[0]?.role || ''}`
-            : '管理子代理');
+            ? t('定义子代理 · {role}', { role: items[0]?.role || '' })
+            : t('管理子代理'));
 
     return { toolName, title, action: step.metadata?.toolAction || '', items };
   }
@@ -268,7 +273,7 @@
           ? item.description.trim()
           : rawUri
             ? baseName(rawUri)
-            : '附件图片';
+            : t('附件图片');
 
       if (inline) {
         const src = toDataImageUrl(inline, mime);
@@ -324,17 +329,17 @@
     if (items.length === 1 && items[0].kind === 'thought' && !chk.length) {
       const d = items[0].duration;
       if (isActive && !turn.hasVisibleBody) {
-        return { primary: '正在思考…', badge: d || '' };
+        return { primary: t('正在思考…'), badge: d || '' };
       }
-      return { primary: d ? `思考了 ${d}` : '思考过程', badge: '' };
+      return { primary: d ? t('思考了 {duration}', { duration: d }) : t('思考过程'), badge: '' };
     }
 
     if (isActive) {
       const inProg = chk.find((s) => s.status === 'in_progress');
-      const liveTitle = turn.focus || inProg?.title || '正在执行步骤…';
+      const liveTitle = turn.focus || inProg?.title || t('正在执行步骤…');
       return {
         primary: liveTitle,
-        badge: stepCount > 0 ? `${stepCount} 步` : '',
+        badge: stepCount > 0 ? t('{count} 步', { count: stepCount }) : '',
       };
     }
 
@@ -342,15 +347,15 @@
     const toolCount = items.filter((it) => it.kind !== 'thought').length;
     let primary = '';
     if (toolCount === 0 && hasThoughts) {
-      primary = `思考了 ${items.length} 次`;
+      primary = t('思考了 {count} 次', { count: items.length });
     } else if (hasThoughts && toolCount > 0) {
-      primary = `已思考并执行 ${toolCount} 个步骤`;
+      primary = t('已思考并执行 {count} 个步骤', { count: toolCount });
     } else {
-      primary = `已执行 ${Math.max(1, toolCount)} 个步骤`;
+      primary = t('已执行 {count} 个步骤', { count: Math.max(1, toolCount) });
     }
     return {
       primary,
-      badge: turn.elapsedLabel || `${stepCount} 步`,
+      badge: turn.elapsedLabel || t('{count} 步', { count: stepCount }),
     };
   }
 
@@ -616,7 +621,7 @@
           kind: 'error',
           key: `corrupt-${absIdx}`,
           absIdx,
-          text: step._corruptedReason || '该步骤数据超出限制，已跳过',
+          text: step._corruptedReason || t('该步骤数据超出限制，已跳过'),
         });
         continue;
       }
@@ -665,7 +670,7 @@
             kind: 'activity',
             absIdx,
             icon: 'lock',
-            verb: '权限已处理',
+            verb: t('权限已处理'),
             primary: baseName(fpr.absolutePathUri || ''),
             meta: '',
           });
@@ -682,7 +687,7 @@
             kind: 'activity',
             absIdx,
             icon: 'lock',
-            verb: '工具授权',
+            verb: t('工具授权'),
             primary: perm.resource?.target || step.metadata?.toolCall?.name || '',
             meta: '',
           });
@@ -699,7 +704,7 @@
             kind: 'activity',
             absIdx,
             icon: 'question',
-            verb: '提问已确认',
+            verb: t('提问已确认'),
             primary: ask.questions?.[0]?.question || '',
             meta: '',
           });
@@ -750,7 +755,7 @@
         const fc = extractFileChangeFromStep(step, correlated);
         if (fc) {
           const uri = fc.uri;
-          const fileName = fc.fileName || `修改 #${absIdx}`;
+          const fileName = fc.fileName || t('修改 #{n}', { n: absIdx });
           const diffLines = fc.diffLines;
           let adds = 0;
           let dels = 0;
@@ -790,7 +795,7 @@
             if (entry.diffLines.length && entry.diffLines.length < 600) {
               entry.diffLines.push({
                 type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER',
-                text: fc.description ? `── ${fc.description} ──` : '── 后续修改 ──',
+                text: fc.description ? `── ${fc.description} ──` : t('── 后续修改 ──'),
               });
             }
             for (const dl of diffLines) {
@@ -852,7 +857,7 @@
           kind: 'activity',
           absIdx,
           icon: 'file',
-          verb: '读取',
+          verb: t('读取'),
           primary: baseName(vf.absolutePathUri),
           meta: range,
         });
@@ -864,7 +869,7 @@
           kind: 'activity',
           absIdx,
           icon: 'file',
-          verb: '大纲',
+          verb: t('大纲'),
           primary: baseName(step.viewFileOutline.absolutePathUri),
           meta: '',
         });
@@ -878,7 +883,7 @@
           kind: 'activity',
           absIdx,
           icon: 'file',
-          verb: '分析',
+          verb: t('分析'),
           primary: baseName(vci.absoluteUri),
           meta: nodes,
         });
@@ -893,9 +898,9 @@
           kind: 'activity',
           absIdx,
           icon: 'search',
-          verb: '搜索',
+          verb: t('搜索'),
           primary: gs.query || '',
-          meta: `${scope ? `${scope} · ` : ''}${cnt} 条`,
+          meta: scope ? t('{scope} · {count} 条', { scope, count: cnt }) : t('{count} 条', { count: cnt }),
         });
         continue;
       }
@@ -907,9 +912,9 @@
           kind: 'activity',
           absIdx,
           icon: 'folder',
-          verb: '目录',
+          verb: t('目录'),
           primary: `${baseName(ld.directoryPathUri)}/`,
-          meta: `${cnt} 项`,
+          meta: t('{count} 项', { count: cnt }),
         });
         continue;
       }
@@ -920,9 +925,9 @@
           kind: 'activity',
           absIdx,
           icon: 'search',
-          verb: '查找',
+          verb: t('查找'),
           primary: step.find.pattern || '*',
-          meta: `${cnt} 条`,
+          meta: t('{count} 条', { count: cnt }),
         });
         continue;
       }
@@ -932,7 +937,7 @@
           kind: 'activity',
           absIdx,
           icon: 'terminal',
-          verb: '终止命令',
+          verb: t('终止命令'),
           primary: '',
           meta: '',
         });
@@ -958,7 +963,7 @@
             kind: 'activity',
             absIdx,
             icon: isWeb ? 'search' : 'spark',
-            verb: isWeb ? '网页搜索' : tool || '工具',
+            verb: isWeb ? t('网页搜索') : tool || t('工具'),
             primary: summary,
             meta: '',
           });

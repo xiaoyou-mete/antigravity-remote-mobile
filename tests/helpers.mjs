@@ -23,6 +23,7 @@ export function getPassedCount() {
 }
 
 const FRONTEND_SCRIPTS = [
+  '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
   '../plugin/sidecars/remote_hub/mobile/markdown.js',
   '../plugin/sidecars/remote_hub/mobile/js/icons.js',
   '../plugin/sidecars/remote_hub/mobile/js/models.js',

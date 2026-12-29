@@ -4,6 +4,11 @@
  */
 (() => {
   const AGLR = (window.AGLR = window.AGLR || {});
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
 
   const EFFORT_RANK = {
     off: 0,
@@ -437,21 +442,28 @@
 
   function variantHint(label, parentNode) {
     const eff = EFFORT_HINT[String(label || '').trim().toLowerCase()];
-    if (eff) return eff;
+    if (eff) return t(eff);
     if (parentNode && /^orchestrator$/i.test(parentNode.key)) {
-      return `${label} 规划器 · 内置思考强度`;
+      return t('{label} 规划器 · 内置思考强度', { label });
     }
     return '';
   }
 
+  function displayNodeTitle(title) {
+    const raw = String(title || '');
+    return raw === '标准' ? t('标准') : raw;
+  }
+
   function formatSelectedModelLabel(clientModelConfigs, selectedModelId) {
-    if (!selectedModelId) return '默认模型';
+    if (!selectedModelId) return t('默认模型');
     const hit = (Array.isArray(clientModelConfigs) ? clientModelConfigs : []).find(
       (m) => m?.modelOrAlias?.model === selectedModelId
     );
     if (!hit) return selectedModelId;
     const parsed = parseModelEntry(hit, 0);
-    return parsed.rawVariant ? `${parsed.baseName} · ${parsed.rawVariant}` : parsed.fullLabel;
+    return parsed.rawVariant
+      ? `${parsed.baseName} · ${displayNodeTitle(parsed.rawVariant)}`
+      : parsed.fullLabel;
   }
 
   function applyQuotaGroups(pools, groups) {
@@ -527,14 +539,20 @@
     const ts = Date.parse(resetTime);
     if (!Number.isFinite(ts)) return '';
     const diffMin = Math.round((ts - Date.now()) / 60000);
-    if (diffMin <= 0) return '即将重置';
-    if (diffMin < 60) return `${diffMin}分钟后重置`;
+    if (diffMin <= 0) return t('即将重置');
+    if (diffMin < 60) return t('{n}分钟后重置', { n: diffMin });
     const hours = Math.floor(diffMin / 60);
     const mins = diffMin % 60;
-    if (hours < 24) return mins > 0 ? `${hours}小时${mins}分后重置` : `${hours}小时后重置`;
+    if (hours < 24) {
+      return mins > 0
+        ? t('{h}小时{m}分后重置', { h: hours, m: mins })
+        : t('{h}小时后重置', { h: hours });
+    }
     const days = Math.floor(hours / 24);
     const remHours = hours % 24;
-    return remHours > 0 ? `${days}天${remHours}小时后重置` : `${days}天后重置`;
+    return remHours > 0
+      ? t('{d}天{h}小时后重置', { d: days, h: remHours })
+      : t('{d}天后重置', { d: days });
   }
 
   function collectBrandText(source, parts) {
@@ -612,7 +630,7 @@
         state.quota = Array.isArray(res?.groups) ? res.groups : [];
         state.quotaError = '';
       } catch (err) {
-        state.quotaError = err?.message || '请求 /api/quota 失败';
+        state.quotaError = err?.message || t('请求 /api/quota 失败');
       }
       if (state.modelMenuOpen && state.modelMenuView === 'usage') renderModelPicker();
     }
@@ -623,8 +641,8 @@
       const quotaNote = hasAnyWeekly
         ? ''
         : state.quotaError
-          ? `<div class="qp-note">周额度获取失败：${esc(state.quotaError)}</div>`
-          : '<div class="qp-note">未获取到周额度。</div>';
+          ? `<div class="qp-note">${esc(t('周额度获取失败：{error}', { error: state.quotaError }))}</div>`
+          : `<div class="qp-note">${esc(t('未获取到周额度。'))}</div>`;
 
       const cardsHtml = pools
         .map((p) => {
@@ -640,17 +658,17 @@
             return `
               <div class="qp-card muted">
                 <div class="qp-card-top">
-                  <span class="qp-card-name">${brandBadge}${esc(p.label)}</span>
+                  <span class="qp-card-name">${brandBadge}${esc(t(p.label))}</span>
                   <span class="qp-card-pct muted">--</span>
                 </div>
-                <div class="qp-card-empty">未获取到该类模型的额度</div>
+                <div class="qp-card-empty">${esc(t('未获取到该类模型的额度'))}</div>
               </div>`;
           }
           const tone = quotaTone(pct ?? 0);
           const weeklyHtml =
             wPct !== null
               ? `<div class="qp-sub-row">
-                   <span class="qp-sub-label">周额度${wResetText ? ` · ${esc(wResetText)}` : ''}</span>
+                   <span class="qp-sub-label">${esc(t('周额度'))}${wResetText ? ` · ${esc(wResetText)}` : ''}</span>
                    <span class="qp-sub-pct ${quotaTone(wPct)}">${wPct}%</span>
                  </div>
                  <div class="qp-bar sm"><span class="qp-bar-fill ${quotaTone(wPct)}" style="width:${wPct}%"></span></div>`
@@ -658,12 +676,12 @@
           return `
             <div class="qp-card ${tone}">
               <div class="qp-card-top">
-                <span class="qp-card-name">${brandBadge}${esc(p.label)}</span>
+                <span class="qp-card-name">${brandBadge}${esc(t(p.label))}</span>
                 <span class="qp-card-pct ${esc(p.key)}">${pct ?? '--'}%</span>
               </div>
               <div class="qp-bar"><span class="qp-bar-fill ${esc(p.key)} ${tone}" style="width:${pct ?? 0}%"></span></div>
               <div class="qp-card-meta">
-                <span>5小时额度${resetText ? ` · ${esc(resetText)}` : ''}</span>
+                <span>${esc(t('5小时额度'))}${resetText ? ` · ${esc(resetText)}` : ''}</span>
               </div>
               ${weeklyHtml}
             </div>`;
@@ -672,11 +690,11 @@
 
       return `
         <div class="mp-subhead">
-          <button type="button" class="mp-back" data-mp-back="1">‹ 返回</button>
+          <button type="button" class="mp-back" data-mp-back="1">${esc(t('‹ 返回'))}</button>
           <span class="mp-subhead-stack">
-            <span class="mp-subhead-title">剩余额度</span>
+            <span class="mp-subhead-title">${esc(t('剩余额度'))}</span>
           </span>
-          <button type="button" class="mp-back" data-qp-refresh="1">↻ 刷新</button>
+          <button type="button" class="mp-back" data-qp-refresh="1">${esc(t('↻ 刷新'))}</button>
         </div>
         <div class="mp-usage-body">
           <div class="qp-cards">${cardsHtml}</div>
@@ -691,7 +709,7 @@
         <button type="button" class="mp-row mp-usage-row" data-mp-open-usage="1" role="menuitem">
           <span class="mp-row-left">
             <span class="mp-usage-ic" aria-hidden="true">${gaugeSvg}</span>
-            <span class="mp-row-title">查看额度</span>
+            <span class="mp-row-title">${esc(t('查看额度'))}</span>
           </span>
           <span class="mp-row-right">
             <span class="mp-chevron" aria-hidden="true">›</span>
@@ -733,14 +751,14 @@
         if (trail && trail.length >= 2) {
           labelEl.textContent = trail
             .slice(0, -1)
-            .map((n) => n.displayTitle)
+            .map((n) => displayNodeTitle(n.displayTitle))
             .join(' · ');
         } else if (trail && trail.length === 1) {
-          labelEl.textContent = trail[0].displayTitle;
+          labelEl.textContent = displayNodeTitle(trail[0].displayTitle);
         } else {
           labelEl.textContent = state.selectedModel
             ? formatSelectedModelLabel(state.models, state.selectedModel)
-            : '默认模型';
+            : t('默认模型');
         }
       }
       const hasEffort = Boolean(trail && trail.length >= 2);
@@ -749,8 +767,8 @@
         if (hasEffort) {
           const parent = trail[trail.length - 2];
           const leaf = trail[trail.length - 1];
-          effortLabel.textContent = leaf.displayTitle;
-          effortBtn.setAttribute('title', parent.isEffortGroup ? '切换思考强度' : '切换子模型 / 预设');
+          effortLabel.textContent = displayNodeTitle(leaf.displayTitle);
+          effortBtn.setAttribute('title', parent.isEffortGroup ? t('切换思考强度') : t('切换子模型 / 预设'));
           effortBtn.classList.remove('hidden');
         } else {
           effortBtn.classList.add('hidden');
@@ -765,17 +783,17 @@
 
       if (state.modelMenuView === 'usage') {
         popoverEl?.setAttribute('role', 'dialog');
-        popoverEl?.setAttribute('aria-label', '剩余额度详情');
+        popoverEl?.setAttribute('aria-label', t('剩余额度详情'));
         bodyEl.innerHTML = renderUsageViewHtml();
         return;
       }
 
       popoverEl?.setAttribute('role', 'menu');
-      popoverEl?.setAttribute('aria-label', '模型选择器');
+      popoverEl?.setAttribute('aria-label', t('模型选择器'));
 
       const tree = buildModelTree(state.models, state.modelSorts, state.groupedModels);
       if (!tree.length) {
-        bodyEl.innerHTML = `<div class="list-empty" style="padding:18px 10px">暂未获取到模型列表</div>${renderUsageEntryHtml()}`;
+        bodyEl.innerHTML = `<div class="list-empty" style="padding:18px 10px">${esc(t('暂未获取到模型列表'))}</div>${renderUsageEntryHtml()}`;
         return;
       }
 
@@ -791,12 +809,12 @@
         const inThisBranch = activeTrail.some((n) => n === parent);
         const quota = (inThisBranch ? activeLeaf?.quota : null) ?? parent.quota;
         const resetText = formatQuotaReset((inThisBranch ? activeLeaf?.resetTime : '') || parent.resetTime);
-        const crumbTitle = resolvedPath.join(' · ');
+        const crumbTitle = resolvedPath.map(displayNodeTitle).join(' · ');
         const subBrand = detectModelBrand(parent);
         const subBrandHtml = subBrand ? renderBrandSlot(subBrand, 15) : '';
         headHtml = `
           <div class="mp-subhead">
-            <button type="button" class="mp-back" data-mp-back="1">‹ 返回</button>
+            <button type="button" class="mp-back" data-mp-back="1">${esc(t('‹ 返回'))}</button>
             ${subBrandHtml}
             <span class="mp-subhead-stack">
               <span class="mp-subhead-title">${esc(crumbTitle)}</span>
@@ -818,15 +836,15 @@
             const activeSuffix = isActive
               ? activeTrail
                   .slice(node.path.length)
-                  .map((n) => n.displayTitle)
+                  .map((n) => displayNodeTitle(n.displayTitle))
                   .join(' · ')
               : '';
             return `
               <button type="button" class="mp-row ${isActive ? 'active' : ''}" data-open-segment="${esc(node.key)}" role="menuitem">
                 <span class="mp-row-left">
                   ${brandHtml}
-                  <span class="mp-row-title">${esc(node.displayTitle)}</span>
-                  ${node.tagTitle ? `<span class="model-rec-badge">${esc(node.tagTitle)}</span>` : node.isRecommended ? '<span class="model-rec-badge">推荐</span>' : ''}
+                  <span class="mp-row-title">${esc(displayNodeTitle(node.displayTitle))}</span>
+                  ${node.tagTitle ? `<span class="model-rec-badge">${esc(node.tagTitle)}</span>` : node.isRecommended ? `<span class="model-rec-badge">${esc(t('推荐'))}</span>` : ''}
                 </span>
                 <span class="mp-row-right">
                   ${activeSuffix ? `<span class="mp-cur-var">${esc(activeSuffix)}</span>` : ''}
@@ -843,13 +861,13 @@
             <button type="button" class="mp-row ${isSel ? 'active' : ''}" data-pick-model="${esc(node.modelId)}" role="${isSubmenu ? 'menuitemradio' : 'menuitem'}" aria-checked="${isSel}">
               <span class="${hint ? 'mp-row-stack' : 'mp-row-left'}">
                 ${!hint ? brandHtml : ''}
-                <span class="mp-row-title">${esc(node.displayTitle)}</span>
+                <span class="mp-row-title">${esc(displayNodeTitle(node.displayTitle))}</span>
                 ${hint ? `<span class="mp-row-hint">${esc(hint)}</span>` : ''}
                 ${!hint && node.tagTitle ? `<span class="model-rec-badge">${esc(node.tagTitle)}</span>` : ''}
               </span>
               <span class="mp-row-right">
                 ${showLeafQuota ? formatQuotaBadge(node.quota) : ''}
-                ${node.isRecommended ? '<span class="model-rec-badge">推荐</span>' : ''}
+                ${node.isRecommended ? `<span class="model-rec-badge">${esc(t('推荐'))}</span>` : ''}
                 ${isSel ? '<span class="model-check">✓</span>' : ''}
               </span>
             </button>`;
@@ -862,7 +880,7 @@
         !parent.isEffortGroup &&
         children.every((c) => !c.isBranch);
       const footNote = isOrchPresetOnly
-        ? '<div class="mp-foot-note">该 Orchestrator 预设未提供可选思考强度，强度由服务端内置。</div>'
+        ? `<div class="mp-foot-note">${esc(t('该 Orchestrator 预设未提供可选思考强度，强度由服务端内置。'))}</div>`
         : '';
 
       const usageEntryHtml = isSubmenu ? '' : renderUsageEntryHtml();

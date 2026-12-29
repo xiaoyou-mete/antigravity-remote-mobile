@@ -144,6 +144,22 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .card { position: relative; }
+    .lang-toggle {
+      position: absolute;
+      top: 12px;
+      right: 14px;
+      width: auto;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      border-radius: 999px;
+      padding: 3px 9px;
+      line-height: 1.2;
+    }
+    .lang-toggle:disabled { opacity: 1; }
   </style>
 </head>
 <body>
@@ -162,8 +178,9 @@
           <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-pair-g)"/>
         </svg>
       </div>
-      <h1>Antigravity 局域网远控</h1>
-      <p class="sub" id="status-text">输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。</p>
+      <button type="button" class="lang-toggle" id="btn-lang" title="切换语言" aria-label="切换语言">EN</button>
+      <h1 data-i18n="Antigravity 局域网远控">Antigravity 局域网远控</h1>
+      <p class="sub" id="status-text" data-i18n="输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。">输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。</p>
       <form id="pair-form" autocomplete="off">
         <input
           id="pin-input"
@@ -173,17 +190,76 @@
           maxlength="7"
           placeholder="输入 6 位配对码"
           aria-label="6 位配对码"
+          data-i18n-placeholder="输入 6 位配对码"
+          data-i18n-aria-label="6 位配对码"
           required
         >
-        <button type="submit" id="submit-btn">验证并连接</button>
+        <button type="submit" id="submit-btn" data-i18n="验证并连接">验证并连接</button>
       </form>
       <div id="msg" class="msg" role="alert"></div>
-      <div class="tip">纯局域网直连 · 零云端中转延迟</div>
+      <div class="tip" data-i18n="纯局域网直连 · 零云端中转延迟">纯局域网直连 · 零云端中转延迟</div>
     </div>
   </main>
 
   <script>
     (() => {
+      const STORAGE_KEY = 'aglr_lang';
+      const EN = {
+        '切换语言': 'Switch language',
+        'Antigravity 局域网远控': 'Antigravity LAN Remote',
+        '输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。':
+          'Enter the 6-digit pairing code from the LAN Remote panel on your computer, or scan the QR code to connect.',
+        '输入 6 位配对码': 'Enter 6-digit code',
+        '6 位配对码': '6-digit pairing code',
+        '验证并连接': 'Verify & connect',
+        '纯局域网直连 · 零云端中转延迟': 'Direct LAN connection · no cloud relay latency',
+        '配对失败，请重新扫码': 'Pairing failed, please scan again',
+        '认证成功，正在进入会话…': 'Authenticated, entering chat…',
+        '无法连接电脑端网关，请确认手机与电脑在同一局域网':
+          'Unable to reach the desktop gateway; make sure the phone and computer are on the same LAN',
+        '正在完成扫码安全认证…': 'Completing QR security authentication…',
+        '请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。':
+          'Enter the 6-digit pairing code from the LAN Remote panel, or scan again.',
+      };
+      const normalize = (v) => {
+        const s = String(v || '').trim().toLowerCase();
+        if (s === 'en' || s.startsWith('en-')) return 'en';
+        if (s === 'zh' || s.startsWith('zh-')) return 'zh';
+        return '';
+      };
+      let lang = (() => {
+        try {
+          const saved = normalize(localStorage.getItem(STORAGE_KEY));
+          if (saved) return saved;
+        } catch {}
+        try {
+          const nav = (typeof navigator !== 'undefined' && navigator && navigator.language) || '';
+          if (nav) return normalize(nav) || 'zh';
+        } catch {}
+        return 'zh';
+      })();
+      function t(key) {
+        return lang === 'en' && Object.prototype.hasOwnProperty.call(EN, key) ? EN[key] : key;
+      }
+      function applyI18n() {
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          el.textContent = t(el.getAttribute('data-i18n'));
+        });
+        document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+          el.setAttribute('placeholder', t(el.getAttribute('data-i18n-placeholder')));
+        });
+        document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+          el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria-label')));
+        });
+        const btn = document.getElementById('btn-lang');
+        if (btn) {
+          btn.textContent = lang === 'en' ? '中' : 'EN';
+          btn.setAttribute('title', t('切换语言'));
+          btn.setAttribute('aria-label', t('切换语言'));
+        }
+      }
+
       const form = document.getElementById('pair-form');
       const pinInput = document.getElementById('pin-input');
       const submitBtn = document.getElementById('submit-btn');
@@ -207,14 +283,14 @@
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok) {
-            showMsg('error', data.error || '配对失败，请重新扫码');
+            showMsg('error', data.error || t('配对失败，请重新扫码'));
             return false;
           }
-          showMsg('ok', '认证成功，正在进入会话…');
+          showMsg('ok', t('认证成功，正在进入会话…'));
           location.replace('/');
           return true;
         } catch {
-          showMsg('error', '无法连接电脑端网关，请确认手机与电脑在同一局域网');
+          showMsg('error', t('无法连接电脑端网关，请确认手机与电脑在同一局域网'));
           return false;
         } finally {
           submitBtn.disabled = false;
@@ -224,10 +300,10 @@
       const hashToken = (location.hash || '').replace(/^#/, '').trim();
       if (hashToken && /^[0-9a-f]{24,}$/i.test(hashToken)) {
         history.replaceState(null, '', '/__aglr/pair');
-        statusText.textContent = '正在完成扫码安全认证…';
+        statusText.textContent = t('正在完成扫码安全认证…');
         exchange({ token: hashToken }).then((ok) => {
           if (!ok) {
-            statusText.textContent = '请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。';
+            statusText.textContent = t('请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。');
           }
         });
       }
@@ -238,6 +314,15 @@
         if (!pin) return;
         exchange({ pin });
       });
+
+      document.getElementById('btn-lang').addEventListener('click', () => {
+        lang = lang === 'en' ? 'zh' : 'en';
+        try {
+          localStorage.setItem(STORAGE_KEY, lang);
+        } catch {}
+        applyI18n();
+      });
+      applyI18n();
     })();
   </script>
 </body>

@@ -7,6 +7,11 @@
   const AGLR = (window.AGLR = window.AGLR || {});
   const { SVG_ICONS } = AGLR;
   const { hashSig } = AGLR.utils;
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
   const {
     ACTIVE_STEP_STATUSES,
     getFilePermissionRequest,
@@ -52,10 +57,10 @@
       let badgeHtml = '';
       if (isWaiting && !alreadyResponded) {
         statusCls = 'waiting';
-        badgeHtml = '<span class="approval-badge wait">等待审批</span>';
+        badgeHtml = `<span class="approval-badge wait">${esc(t('等待审批'))}</span>`;
       } else if (isRunningStep && exitCode === undefined) {
         statusCls = 'running';
-        badgeHtml = '<span class="approval-badge run">运行中</span>';
+        badgeHtml = `<span class="approval-badge run">${esc(t('运行中'))}</span>`;
       } else if (exitCode === 0) {
         statusCls = 'ok';
         badgeHtml = '<span class="approval-badge ok">0</span>';
@@ -69,19 +74,19 @@
           <div class="cmd-head-row">
             <button type="button" class="approval-head" data-toggle-key="${esc(expKey)}">
               <span class="approval-icon svg-ic">${SVG_ICONS.terminal}</span>
-              <code class="approval-title">${esc(command || '(命令)')}</code>
+              <code class="approval-title">${esc(command || t('(命令)'))}</code>
               ${badgeHtml}
               ${output ? `<span class="card-chevron${expanded ? ' open' : ''}">${SVG_ICONS.chevron}</span>` : ''}
             </button>
-            <button type="button" class="mini-copy-btn" data-copy-raw="${esc(copyKey)}" title="复制命令" aria-label="复制命令">${SVG_ICONS.copy}</button>
+            <button type="button" class="mini-copy-btn" data-copy-raw="${esc(copyKey)}" title="${esc(t('复制命令'))}" aria-label="${esc(t('复制命令'))}">${SVG_ICONS.copy}</button>
           </div>
           ${cmd.cwd ? `<div class="approval-sub">${esc(cmd.cwd)}</div>` : ''}
           ${output && expanded ? `<pre class="approval-output">${esc(output)}</pre>` : ''}
           ${
             isWaiting && !alreadyResponded
               ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-cmd-action="0" data-abs-idx="${absIdx}">拒绝</button>
-                  <button type="button" class="btn-approve" data-cmd-action="1" data-abs-idx="${absIdx}">批准执行</button>
+                  <button type="button" class="btn-deny" data-cmd-action="0" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
+                  <button type="button" class="btn-approve" data-cmd-action="1" data-abs-idx="${absIdx}">${esc(t('批准执行'))}</button>
                 </div>`
               : ''
           }
@@ -94,7 +99,11 @@
       const alreadyResponded = state.respondedKeys.has(key);
       const isGeneric = fpr.responseKind === 'permission';
       const actionLabel =
-        fpr.action === 'write_file' ? '请求写入路径' : fpr.action === 'read_file' ? '请求读取路径' : '请求访问路径';
+        fpr.action === 'write_file'
+          ? t('请求写入路径')
+          : fpr.action === 'read_file'
+            ? t('请求读取路径')
+            : t('请求访问路径');
       const reason = (fpr.blockReason || '').replace('BLOCK_REASON_', '').replace(/_/g, ' ').toLowerCase();
 
       return `
@@ -102,18 +111,18 @@
           <div class="approval-head static">
             <span class="approval-icon svg-ic">${SVG_ICONS.lock}</span>
             <span class="approval-title prose">${esc(actionLabel)}</span>
-            ${isWaiting && !alreadyResponded ? '<span class="approval-badge wait">等待审批</span>' : '<span class="approval-badge">已处理</span>'}
+            ${isWaiting && !alreadyResponded ? `<span class="approval-badge wait">${esc(t('等待审批'))}</span>` : `<span class="approval-badge">${esc(t('已处理'))}</span>`}
           </div>
-          <div class="approval-sub">${esc(fpr.absolutePathUri || '')}${fpr.isDirectory ? ' (目录)' : ''}${reason ? ` · ${esc(reason)}` : ''}</div>
+          <div class="approval-sub">${esc(fpr.absolutePathUri || '')}${fpr.isDirectory ? ` ${esc(t('(目录)'))}` : ''}${reason ? ` · ${esc(reason)}` : ''}</div>
           ${
             isWaiting && !alreadyResponded
               ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-file-perm="deny" data-generic="${isGeneric ? '1' : '0'}" data-abs-idx="${absIdx}">拒绝</button>
+                  <button type="button" class="btn-deny" data-file-perm="deny" data-generic="${isGeneric ? '1' : '0'}" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
                   ${
                     isGeneric
-                      ? `<button type="button" class="btn-approve" data-file-perm="allow" data-generic="1" data-abs-idx="${absIdx}">允许</button>`
-                      : `<button type="button" class="btn-allow-soft" data-file-perm="once" data-generic="0" data-abs-idx="${absIdx}">仅本次</button>
-                         <button type="button" class="btn-approve" data-file-perm="conv" data-generic="0" data-abs-idx="${absIdx}">本会话允许</button>`
+                      ? `<button type="button" class="btn-approve" data-file-perm="allow" data-generic="1" data-abs-idx="${absIdx}">${esc(t('允许'))}</button>`
+                      : `<button type="button" class="btn-allow-soft" data-file-perm="once" data-generic="0" data-abs-idx="${absIdx}">${esc(t('仅本次'))}</button>
+                         <button type="button" class="btn-approve" data-file-perm="conv" data-generic="0" data-abs-idx="${absIdx}">${esc(t('本会话允许'))}</button>`
                   }
                 </div>`
               : ''
@@ -126,22 +135,22 @@
       const key = approvalKey(step, absIdx, currentTrajId());
       const alreadyResponded = state.respondedKeys.has(key);
       const action = perm.resource?.action || '';
-      const target = perm.resource?.target || step.metadata?.toolCall?.name || action || '工具调用';
+      const target = perm.resource?.target || step.metadata?.toolCall?.name || action || t('工具调用');
       const desc = step.metadata?.toolSummary || perm.triggerSource?.detail || '';
 
       return `
         <div class="approval-card ${isWaiting && !alreadyResponded ? 'waiting' : ''}" data-approval-waiting="${isWaiting && !alreadyResponded ? '1' : '0'}">
           <div class="approval-head static">
             <span class="approval-icon svg-ic">${SVG_ICONS.lock}</span>
-            <span class="approval-title prose">${action === 'read_url' ? '请求访问网页' : '请求工具权限'}</span>
-            ${isWaiting && !alreadyResponded ? '<span class="approval-badge wait">等待审批</span>' : '<span class="approval-badge">已处理</span>'}
+            <span class="approval-title prose">${esc(action === 'read_url' ? t('请求访问网页') : t('请求工具权限'))}</span>
+            ${isWaiting && !alreadyResponded ? `<span class="approval-badge wait">${esc(t('等待审批'))}</span>` : `<span class="approval-badge">${esc(t('已处理'))}</span>`}
           </div>
           <div class="approval-sub">${esc(target)}${desc ? ` · ${esc(desc)}` : ''}</div>
           ${
             isWaiting && !alreadyResponded
               ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-gen-perm="0" data-abs-idx="${absIdx}">拒绝</button>
-                  <button type="button" class="btn-approve" data-gen-perm="1" data-abs-idx="${absIdx}">允许</button>
+                  <button type="button" class="btn-deny" data-gen-perm="0" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
+                  <button type="button" class="btn-approve" data-gen-perm="1" data-abs-idx="${absIdx}">${esc(t('允许'))}</button>
                 </div>`
               : ''
           }
@@ -171,7 +180,7 @@
               ${optsHtml ? `<div class="ask-options">${optsHtml}</div>` : ''}
               ${
                 isWaiting && !alreadyResponded
-                  ? `<input class="ask-writein" type="text" placeholder="或输入自定义回答…" value="${esc(d.writeIn)}" data-ask-writein="${esc(key)}" data-q-idx="${qi}">`
+                  ? `<input class="ask-writein" type="text" placeholder="${esc(t('或输入自定义回答…'))}" value="${esc(d.writeIn)}" data-ask-writein="${esc(key)}" data-q-idx="${qi}">`
                   : ''
               }
             </div>`;
@@ -182,15 +191,15 @@
         <div class="approval-card ${isWaiting && !alreadyResponded ? 'waiting' : ''}" data-approval-waiting="${isWaiting && !alreadyResponded ? '1' : '0'}">
           <div class="approval-head static">
             <span class="approval-icon svg-ic">${SVG_ICONS.question}</span>
-            <span class="approval-title prose">需要你的确认</span>
-            ${isWaiting && !alreadyResponded ? '<span class="approval-badge wait">等待回复</span>' : '<span class="approval-badge">已提交</span>'}
+            <span class="approval-title prose">${esc(t('需要你的确认'))}</span>
+            ${isWaiting && !alreadyResponded ? `<span class="approval-badge wait">${esc(t('等待回复'))}</span>` : `<span class="approval-badge">${esc(t('已提交'))}</span>`}
           </div>
           <div class="ask-block">${qsHtml}</div>
           ${
             isWaiting && !alreadyResponded
               ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-ask-submit="cancel" data-abs-idx="${absIdx}">跳过</button>
-                  <button type="button" class="btn-approve" data-ask-submit="send" data-abs-idx="${absIdx}">提交回答</button>
+                  <button type="button" class="btn-deny" data-ask-submit="cancel" data-abs-idx="${absIdx}">${esc(t('跳过'))}</button>
+                  <button type="button" class="btn-approve" data-ask-submit="send" data-abs-idx="${absIdx}">${esc(t('提交回答'))}</button>
                 </div>`
               : ''
           }
@@ -205,7 +214,7 @@
 
       let badgeHtml = '';
       if (it.isRunning && it.exitCode === undefined) {
-        badgeHtml = '<span class="step-mini-badge run">运行中</span>';
+        badgeHtml = `<span class="step-mini-badge run">${esc(t('运行中'))}</span>`;
       } else if (it.exitCode === 0) {
         badgeHtml = '<span class="step-mini-badge ok">0</span>';
       } else if (typeof it.exitCode === 'number') {
@@ -224,10 +233,10 @@
           <div class="step-cmd-panel">
             <div class="step-cmd-bar">
               <code class="step-cmd-full">${esc(it.command)}</code>
-              <button type="button" class="mini-copy-btn" data-copy-raw="${esc(copyKey)}" title="复制命令与输出" aria-label="复制命令">${SVG_ICONS.copy}</button>
+              <button type="button" class="mini-copy-btn" data-copy-raw="${esc(copyKey)}" title="${esc(t('复制命令与输出'))}" aria-label="${esc(t('复制命令'))}">${SVG_ICONS.copy}</button>
             </div>
             ${it.cwd ? `<div class="step-cmd-cwd">cwd: ${esc(it.cwd)}</div>` : ''}
-            ${it.output ? `<pre class="step-cmd-out">${esc(it.output)}</pre>` : '<div class="step-cmd-empty">无控制台输出</div>'}
+            ${it.output ? `<pre class="step-cmd-out">${esc(it.output)}</pre>` : `<div class="step-cmd-empty">${esc(t('无控制台输出'))}</div>`}
           </div>
         </details>`;
     }
@@ -238,7 +247,7 @@
       const hasPrompt = it.subagent.items.some((s) => s.prompt);
       const st = it.step?.status || '';
       const isAct = ACTIVE_STEP_STATUSES.has(st) || st === 'CORTEX_STEP_STATUS_WAITING';
-      const badge = isAct ? '<span class="step-mini-badge run">运行中</span>' : '';
+      const badge = isAct ? `<span class="step-mini-badge run">${esc(t('运行中'))}</span>` : '';
 
       if (!hasPrompt) {
         return `
@@ -291,7 +300,7 @@
         <details class="step-chk-details" data-detail-key="${esc(chkKey)}"${isOpen ? ' open' : ''}>
           <summary class="step-timeline-item clickable">
             <span class="step-row-ic">${SVG_ICONS.spark}</span>
-            <span class="step-row-verb">执行计划</span>
+            <span class="step-row-verb">${esc(t('执行计划'))}</span>
             <span class="step-mini-badge">${doneCnt}/${steps.length}</span>
             <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
           </summary>
@@ -324,7 +333,7 @@
         if (it.kind === 'thought') {
           const thKey = `gth-${it.absIdx}`;
           const thOpen = state.expandedKeys.has(thKey);
-          const label = it.duration ? `思考 ${it.duration}` : '思考';
+          const label = it.duration ? t('思考 {duration}', { duration: it.duration }) : t('思考');
           parts.push(`
             <details class="group-thought" data-detail-key="${esc(thKey)}"${thOpen ? ' open' : ''}>
               <summary class="step-timeline-item clickable">
@@ -346,7 +355,7 @@
           parts.push(`
             <div class="step-timeline-item">
               <span class="step-row-ic">${SVG_ICONS.edit}</span>
-              <span class="step-row-verb">修改</span>
+              <span class="step-row-verb">${esc(t('修改'))}</span>
               <code class="step-row-target">${esc(it.fileName)}</code>
               ${stat}
             </div>`);
@@ -429,8 +438,8 @@
                   const lineNum = cls === 'del' ? (l.oldNo ?? '') : (l.newNo ?? l.oldNo ?? '');
                   return `<div class="diff-line ${cls}"><span class="diff-ln">${lineNum}</span><span class="diff-pfx">${prefix}</span><span class="diff-txt">${esc(text)}</span></div>`;
                 })
-                .join('')}${f.truncatedCount > 0 ? `<div class="diff-line hdr"><span class="diff-hdr-txt">··· 已省略剩余 ${f.truncatedCount} 行 ···</span></div>` : ''}</div></div>`
-            : '<div class="step-cmd-empty">暂无可预览的 Diff 行</div>';
+                .join('')}${f.truncatedCount > 0 ? `<div class="diff-line hdr"><span class="diff-hdr-txt">${esc(t('··· 已省略剩余 {count} 行 ···', { count: f.truncatedCount }))}</span></div>` : ''}</div></div>`
+            : `<div class="step-cmd-empty">${esc(t('暂无可预览的 Diff 行'))}</div>`;
 
           return `
             <details class="file-diff-item" data-detail-key="${esc(fKey)}"${fOpen ? ' open' : ''}>
@@ -450,13 +459,13 @@
         <details class="files-changed-card" data-detail-key="${esc(cardKey)}"${isOpen ? ' open' : ''}>
           <summary class="files-changed-head">
             <span class="files-changed-left">
-              <span class="files-changed-title">${block.files.length} 个文件改动</span>
+              <span class="files-changed-title">${esc(t('{count} 个文件改动', { count: block.files.length }))}</span>
               ${totalStat}
               <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
             </span>
             <span class="files-review-chip" aria-hidden="true">
               <span class="svg-ic">${SVG_ICONS.file}</span>
-              <span>查看</span>
+              <span>${esc(t('查看'))}</span>
             </span>
           </summary>
           <div class="files-changed-list">${filesHtml}</div>
@@ -476,10 +485,10 @@
       const msgIdAttr = block.messageId ? ` data-message-id="${esc(block.messageId)}"` : '';
       return (
         `<div class="assistant-actions">` +
-        `<button type="button" class="msg-icon-action" data-copy-raw="${esc(copyKey)}" title="复制回复内容" aria-label="复制回复内容">${SVG_ICONS.copy}</button>` +
-        `<button type="button" class="msg-icon-action" data-fork-step="${block.absIdx}" title="从此处 Fork 新会话" aria-label="从此处 Fork 新会话">${SVG_ICONS.fork}</button>` +
-        `<button type="button" class="msg-icon-action${rating === 'up' ? ' active-up' : ''}" data-feedback-dir="up" data-abs-idx="${block.absIdx}"${msgIdAttr} title="点赞" aria-label="点赞" aria-pressed="${rating === 'up' ? 'true' : 'false'}">${SVG_ICONS.thumbUp}</button>` +
-        `<button type="button" class="msg-icon-action${rating === 'down' ? ' active-down' : ''}" data-feedback-dir="down" data-abs-idx="${block.absIdx}"${msgIdAttr} title="点踩" aria-label="点踩" aria-pressed="${rating === 'down' ? 'true' : 'false'}">${SVG_ICONS.thumbDown}</button>` +
+        `<button type="button" class="msg-icon-action" data-copy-raw="${esc(copyKey)}" title="${esc(t('复制回复内容'))}" aria-label="${esc(t('复制回复内容'))}">${SVG_ICONS.copy}</button>` +
+        `<button type="button" class="msg-icon-action" data-fork-step="${block.absIdx}" title="${esc(t('从此处 Fork 新会话'))}" aria-label="${esc(t('从此处 Fork 新会话'))}">${SVG_ICONS.fork}</button>` +
+        `<button type="button" class="msg-icon-action${rating === 'up' ? ' active-up' : ''}" data-feedback-dir="up" data-abs-idx="${block.absIdx}"${msgIdAttr} title="${esc(t('点赞'))}" aria-label="${esc(t('点赞'))}" aria-pressed="${rating === 'up' ? 'true' : 'false'}">${SVG_ICONS.thumbUp}</button>` +
+        `<button type="button" class="msg-icon-action${rating === 'down' ? ' active-down' : ''}" data-feedback-dir="down" data-abs-idx="${block.absIdx}"${msgIdAttr} title="${esc(t('点踩'))}" aria-label="${esc(t('点踩'))}" aria-pressed="${rating === 'down' ? 'true' : 'false'}">${SVG_ICONS.thumbDown}</button>` +
         `</div>`
       );
     }
@@ -531,14 +540,14 @@
     function normalizeMediaEntry(entry) {
       if (!entry) return null;
       if (typeof entry === 'string') {
-        return { src: entry, fullSrc: entry, fallbackSrc: '', alt: '附件图片' };
+        return { src: entry, fullSrc: entry, fallbackSrc: '', alt: t('附件图片') };
       }
       if (typeof entry === 'object' && typeof entry.src === 'string' && entry.src) {
         return {
           src: entry.src,
           fullSrc: typeof entry.fullSrc === 'string' && entry.fullSrc ? entry.fullSrc : entry.src,
           fallbackSrc: typeof entry.fallbackSrc === 'string' ? entry.fallbackSrc : '',
-          alt: typeof entry.alt === 'string' && entry.alt ? entry.alt : '附件图片',
+          alt: typeof entry.alt === 'string' && entry.alt ? entry.alt : t('附件图片'),
         };
       }
       return null;
@@ -575,9 +584,10 @@
       if (text) state.rawTextByKey.set(copyKey, text);
       const locked = Boolean(opts?.running);
       const copyBtnHtml = text
-        ? `<button type="button" class="msg-icon-action" data-copy-raw="${esc(copyKey)}" title="复制消息" aria-label="复制消息">${SVG_ICONS.copy}</button>`
+        ? `<button type="button" class="msg-icon-action" data-copy-raw="${esc(copyKey)}" title="${esc(t('复制消息'))}" aria-label="${esc(t('复制消息'))}">${SVG_ICONS.copy}</button>`
         : '';
-      const undoBtnHtml = `<button type="button" class="msg-icon-action" data-undo-step="${absIdx}" data-undo-copy-key="${esc(text ? copyKey : '')}" title="${locked ? '任务运行中，请先停止再撤回' : '撤回此条消息'}" aria-label="撤回此条消息"${locked ? ' disabled' : ''}>${SVG_ICONS.undo}</button>`;
+      const undoTitle = locked ? t('任务运行中，请先停止再撤回') : t('撤回此条消息');
+      const undoBtnHtml = `<button type="button" class="msg-icon-action" data-undo-step="${absIdx}" data-undo-copy-key="${esc(text ? copyKey : '')}" title="${esc(undoTitle)}" aria-label="${esc(t('撤回此条消息'))}"${locked ? ' disabled' : ''}>${SVG_ICONS.undo}</button>`;
 
       return `<div class="msg-user-wrap">${bubbleHtml}<div class="user-actions">${copyBtnHtml}${undoBtnHtml}</div></div>`;
     }
@@ -699,7 +709,7 @@
         descriptors.push({
           key: 'load-older',
           sig,
-          html: `<div class="load-older-wrap"><button type="button" class="pill-btn" id="btn-load-older">${state.loadingOlder ? '加载中…' : '加载更早消息'}</button></div>`,
+          html: `<div class="load-older-wrap"><button type="button" class="pill-btn" id="btn-load-older">${esc(state.loadingOlder ? t('加载中…') : t('加载更早消息'))}</button></div>`,
         });
       }
 
@@ -798,7 +808,7 @@
             m.text,
             m.media || [],
             m.status === 'failed' ? 'failed' : 'pending',
-            m.status === 'failed' ? '发送失败' : '发送中…'
+            m.status === 'failed' ? t('发送失败') : t('发送中…')
           ),
         });
       }
@@ -821,7 +831,7 @@
         descriptors.push({
           key: 'empty-stream',
           sig: 'empty',
-          html: '<div class="list-empty">等待首条消息…</div>',
+          html: `<div class="list-empty">${esc(t('等待首条消息…'))}</div>`,
         });
       }
 

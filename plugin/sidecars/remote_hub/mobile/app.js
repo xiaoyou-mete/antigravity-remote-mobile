@@ -10,6 +10,11 @@
   const esc = window.escHtml;
   const renderMd = window.renderMarkdown;
   const AGLR = window.AGLR;
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
   const { SVG_ICONS } = AGLR;
   const { baseName } = AGLR.utils;
   const { buildModelTree, findModelTrail, createModelController } = AGLR.models;
@@ -172,10 +177,10 @@
   }
 
   function openConfirmDialog({
-    title = '确认操作',
+    title = t('确认操作'),
     message = '',
-    confirmText = '确定',
-    cancelText = '取消',
+    confirmText = t('确定'),
+    cancelText = t('取消'),
     danger = false,
   } = {}) {
     const dialog = $('confirm-dialog');
@@ -295,13 +300,15 @@
   function renderChatHeader() {
     if (!state.activeId) {
       const titleEl = $('chat-title');
-      if (titleEl) titleEl.textContent = '新会话';
+      if (titleEl) titleEl.textContent = t('新会话');
       $('chat-run-dot')?.classList.add('hidden');
       $('btn-jump-approval')?.classList.add('hidden');
       syncComposerActionState();
       return;
     }
-    $('chat-title').textContent = state.activeSummary?.summary || '新会话';
+    const rawTitle = state.activeSummary?.summary || '';
+    $('chat-title').textContent =
+      !rawTitle || rawTitle === '新会话' || rawTitle === 'New chat' ? t('新会话') : rawTitle;
     const running = isConversationRunning();
     $('chat-run-dot')?.classList.toggle('hidden', !running);
 
@@ -350,12 +357,12 @@
       const h = await api('/api/health');
       const lsCount = Array.isArray(h.languageServers) ? h.languageServers.length : 0;
       if (lsCount > 0) {
-        setStatusDot('health-pill', 'ok', `已连接 ${lsCount} 个 Language Server`);
+        setStatusDot('health-pill', 'ok', t('已连接 {count} 个 Language Server', { count: lsCount }));
       } else {
-        setStatusDot('health-pill', 'err', '未发现 Language Server');
+        setStatusDot('health-pill', 'err', t('未发现 Language Server'));
       }
     } catch {
-      setStatusDot('health-pill', 'err', 'Language Server 离线');
+      setStatusDot('health-pill', 'err', t('Language Server 离线'));
     }
   }
 
@@ -397,9 +404,9 @@
       }
       renderConversationList();
     } catch (err) {
-      if (!silent) showToast(err.message || '加载会话列表失败');
+      if (!silent) showToast(err.message || t('加载会话列表失败'));
       if (!state.conversations.length && $('conv-list')) {
-        $('conv-list').innerHTML = `<div class="list-empty">${esc(err.message || '无法连接 Antigravity Language Server')}</div>`;
+        $('conv-list').innerHTML = `<div class="list-empty">${esc(err.message || t('无法连接 Antigravity Language Server'))}</div>`;
       }
     }
   }
@@ -443,7 +450,7 @@
     $('draft-canvas')?.classList.add('hidden');
     $('chat-stream')?.classList.remove('hidden');
     $('ws-banner')?.classList.add('hidden');
-    $('chat-stream').innerHTML = '<div class="list-empty">正在加载会话流…</div>';
+    $('chat-stream').innerHTML = `<div class="list-empty">${esc(t('正在加载会话流…'))}</div>`;
     renderConversationList();
     renderChatHeader();
 
@@ -466,7 +473,7 @@
       connectWs(cascadeId, state.endOffset, gen);
     } catch (err) {
       if (gen !== state.gen) return;
-      $('chat-stream').innerHTML = `<div class="list-empty">${esc(err.message || '加载失败')}</div>`;
+      $('chat-stream').innerHTML = `<div class="list-empty">${esc(err.message || t('加载失败'))}</div>`;
     }
   }
 
@@ -499,7 +506,7 @@
         state.hasMore = false;
       }
     } catch (err) {
-      showToast(err.message || '加载更早消息失败');
+      showToast(err.message || t('加载更早消息失败'));
     } finally {
       state.loadingOlder = false;
     }
@@ -508,7 +515,7 @@
   function connectWs(cascadeId, fromOffset, gen) {
     if (gen !== state.gen) return;
     clearTimeout(state.reconnectTimer);
-    setStatusDot('ws-pill', 'connecting', '连接中');
+    setStatusDot('ws-pill', 'connecting', t('连接中'));
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/api/conversations/${encodeURIComponent(cascadeId)}/ws`);
@@ -524,7 +531,7 @@
       state.wsConnected = true;
       state.reconnectDelay = 400;
       $('ws-banner')?.classList.add('hidden');
-      setStatusDot('ws-pill', 'ok', '实时流已连接');
+      setStatusDot('ws-pill', 'ok', t('实时流已连接'));
       ws.send(JSON.stringify({ type: 'sync', fromOffset }));
     };
 
@@ -578,7 +585,7 @@
       if (state.ws === ws) state.ws = null;
       state.wsConnected = false;
       state.wsStatusKnown = false;
-      setStatusDot('ws-pill', 'err', '重连中');
+      setStatusDot('ws-pill', 'err', t('重连中'));
       $('ws-banner')?.classList.remove('hidden');
       const delay = state.reconnectDelay;
       state.reconnectDelay = Math.min(2500, Math.round(delay * 1.5));
@@ -598,7 +605,7 @@
 
   async function handleSend() {
     if (state.processingAttachments) {
-      showToast('图片处理中，请稍候…');
+      showToast(t('图片处理中，请稍候…'));
       return;
     }
     const input = $('composer-input');
@@ -651,7 +658,7 @@
         targetId = created.cascadeId;
         state.activeId = targetId;
         state.activeSummary = {
-          summary: '新会话',
+          summary: t('新会话'),
           status: 'CASCADE_RUN_STATUS_RUNNING',
           workspaces: wsUri ? [{ workspaceFolderAbsoluteUri: wsUri }] : [],
         };
@@ -680,7 +687,7 @@
       const hit = state.optimisticMsgs.find((m) => m.optimisticId === optimisticId);
       if (hit) hit.status = 'failed';
       streamCtrl.renderStream();
-      showToast(err.message || '发送失败');
+      showToast(err.message || t('发送失败'));
     }
   }
 
@@ -688,9 +695,9 @@
     if (!state.activeId) return;
     try {
       await api(`/api/conversations/${encodeURIComponent(state.activeId)}/stop`, { method: 'POST' });
-      showToast('已发送停止指令');
+      showToast(t('已发送停止指令'));
     } catch (err) {
-      showToast(err.message || '停止失败');
+      showToast(err.message || t('停止失败'));
     }
   }
 
@@ -698,10 +705,10 @@
     const activeId = state.activeId;
     if (!activeId || !Number.isInteger(absIdx) || absIdx < 0) return;
     const ok = await openConfirmDialog({
-      title: '分叉会话',
-      message: '将从此条回复处创建一个新的独立会话分支，原会话内容保持不变。',
-      confirmText: '创建分支',
-      cancelText: '取消',
+      title: t('分叉会话'),
+      message: t('将从此条回复处创建一个新的独立会话分支，原会话内容保持不变。'),
+      confirmText: t('创建分支'),
+      cancelText: t('取消'),
       danger: false,
     });
     if (!ok || state.activeId !== activeId) return;
@@ -724,13 +731,13 @@
       const newId = res?.newCascadeId || res?.cascadeId || '';
       await loadConversations({ silent: true });
       if (newId) {
-        showToast('已创建分支会话');
+        showToast(t('已创建分支会话'));
         await openConversation(newId);
       } else {
-        showToast('已创建分支会话');
+        showToast(t('已创建分支会话'));
       }
     } catch (err) {
-      showToast(err.message || 'Fork 会话失败');
+      showToast(err.message || t('Fork 会话失败'));
     }
   }
 
@@ -757,15 +764,15 @@
           ...(messageId ? { messageId } : {}),
         }),
       });
-      if (next === 'up') showToast('感谢点赞反馈');
-      else if (next === 'down') showToast('已记录点踩反馈');
-      else showToast('已取消反馈');
+      if (next === 'up') showToast(t('感谢点赞反馈'));
+      else if (next === 'down') showToast(t('已记录点踩反馈'));
+      else showToast(t('已取消反馈'));
     } catch (err) {
       if (prev) state.feedbackByKey.set(fbKey, prev);
       else state.feedbackByKey.delete(fbKey);
       saveFeedbackMap(state.feedbackByKey);
       streamCtrl.renderStream();
-      showToast(err.message || '提交反馈失败');
+      showToast(err.message || t('提交反馈失败'));
     }
   }
 
@@ -773,7 +780,7 @@
     const activeId = state.activeId;
     if (!activeId || !Number.isInteger(absIdx) || absIdx < 0) return;
     if (isConversationRunning()) {
-      showToast('任务运行中，请先停止再撤回');
+      showToast(t('任务运行中，请先停止再撤回'));
       return;
     }
 
@@ -793,19 +800,24 @@
       // Best-effort preview; continue with confirmation even if unsupported
     }
 
-    let message = '确定回退到此条消息之前吗？将撤回此条消息及之后的全部回复';
+    let message = t('确定回退到此条消息之前吗？将撤回此条消息及之后的全部回复');
     if (previewFiles.length > 0) {
-      const sample = previewFiles.slice(0, 3).join('、');
-      const more = previewFiles.length > 3 ? ` 等 ${previewFiles.length} 个文件` : '';
-      message += `，并还原 ${previewFiles.length} 个文件的代码修改（${sample}${more}）`;
+      const sep = AGLR.i18n?.lang === 'en' ? ', ' : '、';
+      const sample = previewFiles.slice(0, 3).join(sep);
+      const more = previewFiles.length > 3 ? t(' 等 {count} 个文件', { count: previewFiles.length }) : '';
+      message += t('，并还原 {count} 个文件的代码修改（{sample}{more}）', {
+        count: previewFiles.length,
+        sample,
+        more,
+      });
     }
-    message += draftText ? '，原消息文本会保留在输入框中。' : '。';
+    message += draftText ? t('，原消息文本会保留在输入框中。') : t('。');
 
     const ok = await openConfirmDialog({
-      title: '撤回消息',
+      title: t('撤回消息'),
       message,
-      confirmText: '撤回',
-      cancelText: '取消',
+      confirmText: t('撤回'),
+      cancelText: t('取消'),
       danger: true,
     });
     if (!ok || state.activeId !== activeId) return;
@@ -828,9 +840,13 @@
         }
       }
       const revertedCount = Array.isArray(res?.metadata?.revertedUris) ? res.metadata.revertedUris.length : 0;
-      showToast(revertedCount > 0 ? `已撤回并还原 ${revertedCount} 个文件` : '已撤回该条消息');
+      showToast(
+        revertedCount > 0
+          ? t('已撤回并还原 {count} 个文件', { count: revertedCount })
+          : t('已撤回该条消息')
+      );
     } catch (err) {
-      showToast(err.message || '撤回失败');
+      showToast(err.message || t('撤回失败'));
     }
   }
 
@@ -851,11 +867,11 @@
           approved,
         }),
       });
-      showToast(approved ? '已批准执行' : '已拒绝命令');
+      showToast(approved ? t('已批准执行') : t('已拒绝命令'));
     } catch (err) {
       state.respondedKeys.delete(key);
       streamCtrl.renderStream();
-      showToast(err.message || '提交审批失败');
+      showToast(err.message || t('提交审批失败'));
     }
   }
 
@@ -893,11 +909,11 @@
           }),
         });
       }
-      showToast(mode === 'deny' ? '已拒绝访问' : '已允许文件访问');
+      showToast(mode === 'deny' ? t('已拒绝访问') : t('已允许文件访问'));
     } catch (err) {
       state.respondedKeys.delete(key);
       streamCtrl.renderStream();
-      showToast(err.message || '提交文件权限失败');
+      showToast(err.message || t('提交文件权限失败'));
     }
   }
 
@@ -931,11 +947,11 @@
           cancelled,
         }),
       });
-      showToast(cancelled ? '已跳过提问' : '已提交回答');
+      showToast(cancelled ? t('已跳过提问') : t('已提交回答'));
     } catch (err) {
       state.respondedKeys.delete(key);
       streamCtrl.renderStream();
-      showToast(err.message || '提交回答失败');
+      showToast(err.message || t('提交回答失败'));
     }
   }
 
@@ -981,10 +997,36 @@
     $('btn-jump-bottom')?.classList.add('hidden');
     $('chat-stream')?.classList.add('hidden');
     $('draft-canvas')?.classList.remove('hidden');
-    setStatusDot('ws-pill', 'ok', '就绪');
+    setStatusDot('ws-pill', 'ok', t('就绪'));
     renderConversationList();
     renderChatHeader();
     $('composer-input')?.focus();
+  }
+
+  function refreshUiLanguage() {
+    if (AGLR.i18n) AGLR.i18n.applyDom();
+    renderConversationList();
+    renderChatHeader();
+    modelCtrl.renderModelTrigger();
+    if (state.modelMenuOpen) modelCtrl.renderModelPicker();
+    ctxCtrl.renderAttachments();
+    if (state.contextMenuOpen) ctxCtrl.renderPopover();
+    wsPickerCtrl.syncTrigger();
+    if (state.workspaceMenuOpen) wsPickerCtrl.renderPopover();
+    streamCtrl.renderStream();
+    loadHealth();
+    if (state.activeId) {
+      const rawTitle = state.activeSummary?.summary || '';
+      const titleEl = $('chat-title');
+      if (titleEl) {
+        titleEl.textContent =
+          !rawTitle || rawTitle === '新会话' || rawTitle === 'New chat' ? t('新会话') : rawTitle;
+      }
+      setStatusDot('ws-pill', state.wsConnected ? 'ok' : 'err', t(state.wsConnected ? '实时流已连接' : '重连中'));
+    } else {
+      setStatusDot('ws-pill', 'ok', t('就绪'));
+    }
+    syncComposerActionState();
   }
 
   // ---- DOM Events ----
@@ -996,18 +1038,28 @@
   $('btn-theme')?.addEventListener('click', toggleTheme);
   $('btn-chat-theme')?.addEventListener('click', toggleTheme);
 
+  if (typeof document.querySelectorAll === 'function') {
+    for (const btn of Array.from(document.querySelectorAll('[data-lang-toggle]'))) {
+      btn.addEventListener('click', () => {
+        if (!AGLR.i18n) return;
+        AGLR.i18n.toggleLang();
+        refreshUiLanguage();
+      });
+    }
+  }
+
   $('btn-refresh-list')?.addEventListener('click', () => {
     loadHealth();
     loadConversations();
-    showToast('已刷新');
+    showToast(t('已刷新'));
   });
 
   $('btn-logout')?.addEventListener('click', async () => {
     const ok = await openConfirmDialog({
-      title: '断开配对',
-      message: '确定断开当前手机配对吗？下次需要重新扫码或输入配对码。',
-      confirmText: '断开',
-      cancelText: '取消',
+      title: t('断开配对'),
+      message: t('确定断开当前手机配对吗？下次需要重新扫码或输入配对码。'),
+      confirmText: t('断开'),
+      cancelText: t('取消'),
       danger: true,
     });
     if (!ok) return;
@@ -1072,13 +1124,13 @@
       const conv = state.conversations.find((c) => c.id === id);
       const convTitle = (conv?.summary?.summary || '').trim();
       const message = convTitle
-        ? `确定删除会话「${convTitle}」吗？删除后无法恢复。`
-        : '确定删除该会话吗？删除后无法恢复。';
+        ? t('确定删除会话「{title}」吗？删除后无法恢复。', { title: convTitle })
+        : t('确定删除该会话吗？删除后无法恢复。');
       const ok = await openConfirmDialog({
-        title: '删除会话',
+        title: t('删除会话'),
         message,
-        confirmText: '删除',
-        cancelText: '取消',
+        confirmText: t('删除'),
+        cancelText: t('取消'),
         danger: true,
       });
       if (!ok) return;
@@ -1094,9 +1146,9 @@
           renderChatHeader();
         }
         loadConversations({ silent: true });
-        showToast('已删除会话');
+        showToast(t('已删除会话'));
       } catch (err) {
-        showToast(err.message || '删除失败');
+        showToast(err.message || t('删除失败'));
       }
       return;
     }
@@ -1246,7 +1298,7 @@
     const undoBtn = e.target.closest('[data-undo-step]');
     if (undoBtn) {
       if (undoBtn.disabled) {
-        showToast('任务运行中，请先停止再撤回');
+        showToast(t('任务运行中，请先停止再撤回'));
         return;
       }
       const copyKey = undoBtn.dataset.undoCopyKey || '';
@@ -1297,9 +1349,9 @@
         ?.writeText(code)
         .then(() => {
           flashCopyFeedback(copyBtn);
-          showToast('代码已复制');
+          showToast(t('代码已复制'));
         })
-        .catch(() => showToast('复制失败'));
+        .catch(() => showToast(t('复制失败')));
       return;
     }
 
@@ -1310,9 +1362,9 @@
         ?.writeText(raw)
         .then(() => {
           flashCopyFeedback(copyRawBtn);
-          showToast('已复制到剪贴板');
+          showToast(t('已复制到剪贴板'));
         })
-        .catch(() => showToast('复制失败'));
+        .catch(() => showToast(t('复制失败')));
     }
 
     if (state.modelMenuOpen && !e.target.closest('#model-popover') && !e.target.closest('.model-split-trigger')) {
@@ -1450,7 +1502,7 @@
     if (e.target.closest('[data-qp-refresh]')) {
       modelCtrl.loadModels();
       modelCtrl.loadQuota();
-      showToast('正在刷新额度…');
+      showToast(t('正在刷新额度…'));
       return;
     }
     if (e.target.closest('[data-mp-open-usage]')) {

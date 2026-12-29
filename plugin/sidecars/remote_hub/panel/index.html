@@ -14,13 +14,16 @@
         <span class="status-dot" id="status-dot" aria-hidden="true"></span>
         <div>
           <h1 class="title">LAN Remote</h1>
-          <p class="subtitle" id="status-sub">正在启动局域网服务…</p>
+          <p class="subtitle" id="status-sub" data-i18n="正在启动局域网服务…">正在启动局域网服务…</p>
         </div>
       </div>
-      <label class="switch" title="开启或暂停局域网监听">
-        <input type="checkbox" id="toggle-enabled">
-        <span class="switch-track"></span>
-      </label>
+      <div class="topbar-actions">
+        <button type="button" class="lang-btn" id="btn-lang" data-lang-toggle="1" title="切换语言" aria-label="切换语言">EN</button>
+        <label class="switch" title="开启或暂停局域网监听" data-i18n-title="开启或暂停局域网监听">
+          <input type="checkbox" id="toggle-enabled">
+          <span class="switch-track"></span>
+        </label>
+      </div>
     </header>
 
     <div id="alert-box" class="alert hidden" role="status"></div>
@@ -28,22 +31,22 @@
     <!-- Pairing QR Card -->
     <section class="card qr-card" id="qr-section">
       <div class="qr-header">
-        <span class="section-label">手机扫码直连</span>
+        <span class="section-label" data-i18n="手机扫码直连">手机扫码直连</span>
         <span class="ttl-pill" id="qr-ttl">120s</span>
       </div>
-      <div class="qr-frame" id="qr-box" aria-label="局域网扫码配对二维码"></div>
+      <div class="qr-frame" id="qr-box" aria-label="局域网扫码配对二维码" data-i18n-aria-label="局域网扫码配对二维码"></div>
       <div class="pin-row">
-        <span class="pin-label">一次性配对码</span>
+        <span class="pin-label" data-i18n="一次性配对码">一次性配对码</span>
         <code class="pin-code" id="pin-code">------</code>
       </div>
       <div class="url-row">
         <code class="lan-url" id="lan-url">http://...</code>
       </div>
       <div class="btn-row">
-        <button type="button" class="btn primary" id="btn-rotate">刷新二维码</button>
-        <button type="button" class="btn" id="btn-copy">复制地址</button>
+        <button type="button" class="btn primary" id="btn-rotate" data-i18n="刷新二维码">刷新二维码</button>
+        <button type="button" class="btn" id="btn-copy" data-i18n="复制地址">复制地址</button>
       </div>
-      <p class="hint">扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。</p>
+      <p class="hint" data-i18n="扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。">扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。</p>
     </section>
 
     <!-- Language Server Card -->
@@ -51,48 +54,48 @@
       <div class="row-between">
         <div>
           <div class="section-label">Antigravity Language Server</div>
-          <div class="desc" id="ls-desc">未检测 Language Server 状态</div>
+          <div class="desc" id="ls-desc" data-i18n="未检测 Language Server 状态">未检测 Language Server 状态</div>
         </div>
-        <span class="badge" id="ls-badge">待检测</span>
+        <span class="badge" id="ls-badge" data-i18n="待检测">待检测</span>
       </div>
       <div class="divider"></div>
       <div class="row-between">
-        <div class="desc">插件内置直连桌面 App 的 Language Server，无需启动任何外部服务。</div>
-        <button type="button" class="btn sm" id="btn-probe-ls">测试连通</button>
+        <div class="desc" data-i18n="插件内置直连桌面 App 的 Language Server，无需启动任何外部服务。">插件内置直连桌面 App 的 Language Server，无需启动任何外部服务。</div>
+        <button type="button" class="btn sm" id="btn-probe-ls" data-i18n="测试连通">测试连通</button>
       </div>
     </section>
 
     <!-- Paired Devices Card -->
     <section class="card">
       <div class="row-between">
-        <span class="section-label">已配对设备 <span class="count" id="device-count">0</span></span>
-        <button type="button" class="link-btn danger hidden" id="btn-revoke-all">全部吊销</button>
+        <span class="section-label"><span data-i18n="已配对设备">已配对设备</span> <span class="count" id="device-count">0</span></span>
+        <button type="button" class="link-btn danger hidden" id="btn-revoke-all" data-i18n="全部吊销">全部吊销</button>
       </div>
       <div id="device-list" class="device-list">
-        <div class="empty">暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。</div>
+        <div class="empty" data-i18n="暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。">暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。</div>
       </div>
     </section>
 
     <!-- Network & Diagnostics -->
     <details class="card accordion">
       <summary class="accordion-head">
-        <span class="section-label">网络设置与诊断</span>
+        <span class="section-label" data-i18n="网络设置与诊断">网络设置与诊断</span>
         <span class="chevron" aria-hidden="true">▾</span>
       </summary>
       <div class="accordion-body">
         <div class="field">
-          <label for="select-ip">局域网网卡 IP</label>
+          <label for="select-ip" data-i18n="局域网网卡 IP">局域网网卡 IP</label>
           <select id="select-ip"></select>
         </div>
         <div class="field inline-field">
-          <label for="input-port">监听端口</label>
+          <label for="input-port" data-i18n="监听端口">监听端口</label>
           <div class="port-group">
             <input id="input-port" type="number" min="1024" max="65535" step="1">
-            <button type="button" class="btn sm" id="btn-apply-port">应用</button>
+            <button type="button" class="btn sm" id="btn-apply-port" data-i18n="应用">应用</button>
           </div>
         </div>
         <label class="toggle-row compact">
-          <span>仅放行私有局域网 IP（安全推荐）</span>
+          <span data-i18n="仅放行私有局域网 IP（安全推荐）">仅放行私有局域网 IP（安全推荐）</span>
           <span class="switch">
             <input type="checkbox" id="toggle-strict-lan">
             <span class="switch-track"></span>

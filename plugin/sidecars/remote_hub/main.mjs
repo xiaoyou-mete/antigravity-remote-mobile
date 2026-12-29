@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { AntigravityBridge } from './lib/antigravity.mjs';
 import { AuthManager } from './lib/auth.mjs';
+import { readHostUiLocale } from './lib/host_locale.mjs';
 import { readJsonBody, sendJson, sendText } from './lib/http_utils.mjs';
 import { createLsApi } from './lib/ls/api.mjs';
 import { LSDiscovery, seedInstanceFromEnv } from './lib/ls/discovery.mjs';
@@ -238,6 +239,7 @@ export function createRemoteHub({
 
     return {
       version: VERSION,
+      hostLocale: readHostUiLocale(),
       settings,
       lan: {
         running: lanState.running,

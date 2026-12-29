@@ -6,6 +6,11 @@
   const AGLR = (window.AGLR = window.AGLR || {});
   const { SVG_ICONS } = AGLR;
   const { baseName, shortDirPath, formatRel } = AGLR.utils;
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
 
   const GROUP_PREVIEW_COUNT = 3;
   const GROUP_EXPAND_STEP = 10;
@@ -116,22 +121,23 @@
     function renderConversationCard({ id, summary }) {
       const active = id === state.activeId;
       const running = summary.status === 'CASCADE_RUN_STATUS_RUNNING';
-      const title = summary.summary || '新会话';
+      const rawTitle = summary.summary || '';
+      const title = !rawTitle || rawTitle === '新会话' || rawTitle === 'New chat' ? t('新会话') : rawTitle;
       const rel = formatRel(summary.lastModifiedTime);
       return `
         <div class="conv-item${active ? ' active' : ''}" data-conv-id="${esc(id)}" role="listitem">
           <div class="conv-main">
             <div class="conv-top">
               ${running ? '<span class="run-dot"></span>' : ''}
-              ${summary.pinned ? `<span class="pin-ic" title="已置顶">${SVG_ICONS.pin}</span>` : ''}
+              ${summary.pinned ? `<span class="pin-ic" title="${esc(t('已置顶'))}">${SVG_ICONS.pin}</span>` : ''}
               <span class="conv-name">${esc(title)}</span>
             </div>
             <div class="conv-foot">
               ${running ? '<span class="conv-run-label">Working</span>' : rel ? `<span>${esc(rel)}</span>` : ''}
-              ${typeof summary.stepCount === 'number' && summary.stepCount > 0 ? `<span class="conv-meta-sep">·</span><span>${summary.stepCount} 步</span>` : ''}
+              ${typeof summary.stepCount === 'number' && summary.stepCount > 0 ? `<span class="conv-meta-sep">·</span><span>${esc(t('{count} 步', { count: summary.stepCount }))}</span>` : ''}
             </div>
           </div>
-          <button type="button" class="conv-more" data-del-id="${esc(id)}" title="删除会话" aria-label="删除会话">${SVG_ICONS.trash}</button>
+          <button type="button" class="conv-more" data-del-id="${esc(id)}" title="${esc(t('删除会话'))}" aria-label="${esc(t('删除会话'))}">${SVG_ICONS.trash}</button>
         </div>`;
     }
 
@@ -151,7 +157,7 @@
       });
 
       if (!items.length) {
-        listEl.innerHTML = '<div class="list-empty">暂无符合条件的会话</div>';
+        listEl.innerHTML = `<div class="list-empty">${esc(t('暂无符合条件的会话'))}</div>`;
         return;
       }
 
@@ -190,19 +196,21 @@
           }
 
           const canQuickNew = grp.name !== OTHER_GROUP_NAME;
+          const displayName = grp.name === OTHER_GROUP_NAME ? t('其他会话') : grp.name;
+          const newTitle = t('在 {name} 新建会话', { name: displayName });
           return `
             <section class="ws-group${isCollapsed ? ' collapsed' : ''}" data-group-name="${esc(grp.name)}">
               <div class="ws-group-head-row">
                 <button type="button" class="ws-group-head" data-group-toggle="${esc(grp.name)}" aria-expanded="${!isCollapsed}">
                   <span class="ws-group-chevron" aria-hidden="true">${SVG_ICONS.chevron}</span>
                   <span class="ws-group-ic" aria-hidden="true">${SVG_ICONS.folder}</span>
-                  <span class="ws-group-name">${esc(grp.name)}</span>
+                  <span class="ws-group-name">${esc(displayName)}</span>
                   ${isCollapsed && grp.hasRunning ? '<span class="run-dot"></span>' : ''}
                   <span class="ws-group-count">${total}</span>
                 </button>
                 ${
                   canQuickNew
-                    ? `<button type="button" class="ws-group-new" data-group-new-uri="${esc(grp.workspaceUri || '')}" data-group-new-name="${esc(grp.name)}" title="在 ${esc(grp.name)} 新建会话" aria-label="在 ${esc(grp.name)} 新建会话">${SVG_ICONS.plus}</button>`
+                    ? `<button type="button" class="ws-group-new" data-group-new-uri="${esc(grp.workspaceUri || '')}" data-group-new-name="${esc(grp.name)}" title="${esc(newTitle)}" aria-label="${esc(newTitle)}">${SVG_ICONS.plus}</button>`
                     : ''
                 }
               </div>
@@ -327,12 +335,12 @@
 
       const selectedUri = state.selectedWorkspaceUri || '';
       const defaultRow =
-        !q || 'no project 无项目 不绑定工作区'.includes(q)
+        !q || 'no project 无项目 不绑定工作区 unbound'.includes(q)
           ? `<button type="button" class="ws-pick-row${selectedUri === '' ? ' active' : ''}" data-pick-ws="" role="option" aria-selected="${selectedUri === ''}">
                <span class="ws-pick-ic">${SVG_ICONS.spark}</span>
                <span class="ws-pick-text">
                  <span class="ws-pick-name">No project</span>
-                 <span class="ws-pick-path">不绑定工作区，直接开始对话</span>
+                 <span class="ws-pick-path">${esc(t('不绑定工作区，直接开始对话'))}</span>
                </span>
                ${selectedUri === '' ? '<span class="model-check">✓</span>' : ''}
              </button>`
@@ -347,7 +355,7 @@
               <span class="ws-pick-text">
                 <span class="ws-pick-title-row">
                   <span class="ws-pick-name">${esc(o.name)}</span>
-                  ${o.isCurrent ? '<span class="model-rec-badge">当前</span>' : ''}
+                  ${o.isCurrent ? `<span class="model-rec-badge">${esc(t('当前'))}</span>` : ''}
                 </span>
                 ${o.dirHint ? `<span class="ws-pick-path">${esc(o.dirHint)}</span>` : ''}
               </span>
@@ -356,7 +364,7 @@
         })
         .join('');
 
-      listEl.innerHTML = defaultRow + rows || '<div class="list-empty" style="padding:16px 8px">无匹配工作区</div>';
+      listEl.innerHTML = defaultRow + rows || `<div class="list-empty" style="padding:16px 8px">${esc(t('无匹配工作区'))}</div>`;
     }
 
     function close() {

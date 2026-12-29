@@ -5,6 +5,11 @@
 (() => {
   const AGLR = (window.AGLR = window.AGLR || {});
   const { baseName, parseToolArgsJson } = AGLR.utils;
+  const t = (key, vars) => {
+    if (AGLR.i18n) return AGLR.i18n.t(key, vars);
+    if (!vars) return key;
+    return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  };
 
   const FILE_EDIT_TOOL_NAMES = new Set([
     'edit_file',
@@ -170,7 +175,7 @@
               for (let r = runStart; r < runStart + contextLines; r++) ops.push(midOps[r]);
               ops.push({
                 type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER',
-                text: `··· 省略 ${runLen - contextLines * 2} 行未改动 ···`,
+                text: t('··· 省略 {count} 行未改动 ···', { count: runLen - contextLines * 2 }),
               });
               for (let r = k - contextLines; r < k; r++) ops.push(midOps[r]);
             } else {
@@ -201,7 +206,7 @@
     const appendHunk = (lines, label) => {
       if (!lines.length) return;
       if (out.length) {
-        out.push({ type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER', text: label || '── 下一处修改 ──' });
+        out.push({ type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER', text: label || t('── 下一处修改 ──') });
       }
       out.push(...lines);
     };
@@ -214,7 +219,7 @@
         const tgt = typeof ed.Target === 'string' ? ed.Target : typeof ed.target === 'string' ? ed.target : '';
         const rep =
           typeof ed.Replacement === 'string' ? ed.Replacement : typeof ed.replacement === 'string' ? ed.replacement : '';
-        if (tgt || rep) appendHunk(computeLineDiff(tgt, rep), `── 修改 #${i + 1} ──`);
+        if (tgt || rep) appendHunk(computeLineDiff(tgt, rep), t('── 修改 #{n} ──', { n: i + 1 }));
       }
       return out;
     }
@@ -264,7 +269,7 @@
             : typeof ch.replacementContent === 'string'
               ? ch.replacementContent
               : '';
-        if (tgt || rep) appendHunk(computeLineDiff(tgt, rep), `── 修改 #${i + 1} ──`);
+        if (tgt || rep) appendHunk(computeLineDiff(tgt, rep), t('── 修改 #{n} ──', { n: i + 1 }));
       }
       return out;
     }
@@ -497,7 +502,7 @@
                 : '';
           if (oldT || newT) {
             if (diffLines.length) {
-              diffLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER', text: `── 修改 #${i + 1} ──` });
+              diffLines.push({ type: 'UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER', text: t('── 修改 #{n} ──', { n: i + 1 }) });
             }
             diffLines.push(...computeLineDiff(oldT, newT));
           }
@@ -528,7 +533,7 @@
 
     return {
       uri,
-      fileName: uri ? baseName(uri) : description || '文件修改',
+      fileName: uri ? baseName(uri) : description || t('文件修改'),
       isNew,
       description,
       diffLines,
