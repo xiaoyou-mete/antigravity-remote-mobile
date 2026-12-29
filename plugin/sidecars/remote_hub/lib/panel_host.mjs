@@ -13,7 +13,7 @@ const PANEL_STATIC = {
   '/panel.js': ['panel/panel.js', 'application/javascript; charset=utf-8'],
 };
 
-export async function startPanelHost(hub, baseDir) {
+export async function startPanelHost(hub, baseDir, { onHostReady = null } = {}) {
   let SidecarApp = null;
   let SidecarResponse = null;
   try {
@@ -41,6 +41,8 @@ export async function startPanelHost(hub, baseDir) {
     app.api('/api/panel/rotate', () => hub.rotatePairing(), 'POST');
     app.api('/api/panel/settings', (data) => hub.applySettings(data || {}), 'POST');
     app.api('/api/panel/probe-ls', () => hub.probeLsNow(), 'POST');
+    app.api('/api/panel/update/check', () => hub.checkForUpdates(), 'POST');
+    app.api('/api/panel/update/apply', () => hub.applyUpdate(), 'POST');
     app.api(
       '/api/panel/revoke',
       (data) => {
@@ -51,6 +53,7 @@ export async function startPanelHost(hub, baseDir) {
       'POST'
     );
 
+    onHostReady?.({ isSidecarHost: true });
     app.run();
     return;
   }
@@ -77,6 +80,8 @@ export async function startPanelHost(hub, baseDir) {
       if (url.pathname === '/api/panel/rotate') return sendJson(res, 200, hub.rotatePairing());
       if (url.pathname === '/api/panel/settings') return sendJson(res, 200, await hub.applySettings(body));
       if (url.pathname === '/api/panel/probe-ls') return sendJson(res, 200, await hub.probeLsNow());
+      if (url.pathname === '/api/panel/update/check') return sendJson(res, 200, await hub.checkForUpdates());
+      if (url.pathname === '/api/panel/update/apply') return sendJson(res, 200, await hub.applyUpdate());
       if (url.pathname === '/api/panel/revoke') {
         return sendJson(res, 200, body.all ? hub.revokeAll() : hub.revokeDevice(String(body.deviceId || '')));
       }
@@ -85,6 +90,7 @@ export async function startPanelHost(hub, baseDir) {
   });
 
   panelServer.listen(panelPort, '127.0.0.1', () => {
+    onHostReady?.({ isSidecarHost: false });
     const st = hub.getPanelState();
     console.log(`[LAN Remote] Standalone Panel : http://127.0.0.1:${panelPort}`);
     console.log(`[LAN Remote] Mobile LAN URL   : ${st.lan.baseUrl} (running=${st.lan.running})`);

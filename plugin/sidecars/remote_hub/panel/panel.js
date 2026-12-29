@@ -74,6 +74,44 @@
     '已监听端口 {port}': 'Listening on port {port}',
     '已吊销全部设备连接': 'Revoked all device connections',
     '已踢出设备': 'Device removed',
+    '插件更新': 'Plugin updates',
+    '手动检查 GitHub Releases 获取新版本更新包。': 'Manually check GitHub Releases for new plugin packages.',
+    '检查更新': 'Check for updates',
+    '检查中…': 'Checking…',
+    '下载并更新': 'Download & update',
+    '更新中…': 'Updating…',
+    '下载中…': 'Downloading…',
+    '安装中…': 'Installing…',
+    '重启中…': 'Restarting…',
+    '查看 Release': 'View release',
+    '已是最新': 'Up to date',
+    '暂无发布': 'No releases',
+    '更新失败': 'Update failed',
+    '有新版本 v{version}': 'v{version} available',
+    '已更新至 v{version}': 'Updated to v{version}',
+    '当前已是最新版本 (v{version})': 'Already on the latest version (v{version})',
+    '仓库暂未发布任何 Release 版本': 'No GitHub Releases published yet',
+    '发现新版本 v{version}（当前 v{current}）{size}': 'New version v{version} available (current v{current}){size}',
+    '发现新版本 v{version}，当前运行在源码开发目录，请使用 git pull 更新。':
+      'v{version} is available. Running from a source checkout — update with git pull.',
+    '发现新版本 v{version}，但该 Release 未附带 .zip 安装包，请点击右侧查看 Release。':
+      'v{version} is available without a .zip package. Open the release link to inspect.',
+    '正在从 GitHub 下载更新包…': 'Downloading update package from GitHub…',
+    '正在校验并安装更新文件（保留配对与设置数据）…': 'Verifying and installing update (preserving paired devices & settings)…',
+    '更新已写入，正在重启插件服务以加载 v{version}…': 'Update installed; restarting plugin service to load v{version}…',
+    '已更新至 v{version}。如需在插件列表刷新版本号，可重启一次桌面 App。':
+      'Updated to v{version}. Restart the desktop app if you want the plugin list version badge refreshed.',
+    '已更新文件至 v{version}，请重启服务进程以生效。':
+      'Files updated to v{version}. Restart the process to load the new version.',
+    '发现新版本 v{version}': 'New version v{version} available',
+    '当前已是最新版本': 'Already up to date',
+    '正在重启以应用 v{version}…': 'Restarting to apply v{version}…',
+    '当前运行在源码开发目录，请使用 git pull 更新，避免覆盖本地开发代码':
+      'Running from a source checkout; use git pull instead of overwriting local files',
+    '连接 GitHub 超时，请检查网络后重试': 'Timed out connecting to GitHub; check your network and retry',
+    '下载更新包超时，请检查网络后重试': 'Timed out downloading update package; check your network and retry',
+    'GitHub API 请求频率受限，请稍后再试': 'GitHub API rate limit reached; please try again later',
+    '更新包 SHA-256 校验不匹配，已中止安装': 'Package SHA-256 checksum mismatch; installation aborted',
   };
 
   function normalizeLang(lang) {
@@ -176,6 +214,17 @@
 
   let latestState = null;
   let toastTimer = null;
+  let pendingRestart = null;
+  let justUpdated = null;
+  let updateActionBusy = false;
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!n || n < 0) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  }
 
   function showToast(msg) {
     const el = $('toast');
@@ -216,6 +265,16 @@
     const dot = $('status-dot');
     const sub = $('status-sub');
     const alertBox = $('alert-box');
+
+    if (st.version) {
+      $('version-pill').textContent = `v${st.version}`;
+    }
+
+    if (pendingRestart && st.version && st.version === pendingRestart.version && st.update?.status !== 'restarting') {
+      justUpdated = { version: st.version, needsAppRestart: pendingRestart.needsAppRestart };
+      pendingRestart = null;
+      showToast(t('已更新至 v{version}', { version: st.version }));
+    }
 
     dot.className = 'status-dot ' + (st.lan.error ? 'error' : st.lan.running ? 'live' : '');
     if (st.lan.error) {
@@ -300,6 +359,9 @@
         .join('');
     }
 
+    // Plugin updates card
+    renderUpdateCard(st);
+
     // Network interfaces dropdown (only rebuild when options change to avoid closing open select)
     const selectIp = $('select-ip');
     const ifaceKey = st.lan.interfaces.map((i) => `${i.name}:${i.address}`).join('|');
@@ -340,6 +402,115 @@
         <div class="diag-val">${esc(t('{count} 台', { count: devices.filter((d) => d.online).length }))}</div>
       </div>
     `;
+  }
+
+  function renderUpdateCard(st) {
+    const u = st.update || {};
+    const curVer = st.version || u.currentVersion || '0.1.0';
+    const badge = $('update-badge');
+    const desc = $('update-desc');
+    const notes = $('update-notes');
+    const btnCheck = $('btn-check-update');
+    const btnApply = $('btn-apply-update');
+    const linkRelease = $('link-release');
+
+    const status = pendingRestart ? 'restarting' : u.status || 'idle';
+    const busy = updateActionBusy || ['checking', 'downloading', 'installing', 'restarting'].includes(status);
+
+    btnCheck.disabled = busy;
+    btnApply.disabled = busy;
+    btnCheck.textContent = status === 'checking' ? t('检查中…') : t('检查更新');
+    btnApply.textContent =
+      status === 'downloading'
+        ? t('下载中…')
+        : status === 'installing'
+          ? t('安装中…')
+          : status === 'restarting'
+            ? t('重启中…')
+            : t('下载并更新');
+
+    const showApply = Boolean(u.hasUpdate && u.canApply && u.assetUrl) && status !== 'restarting';
+    btnApply.classList.toggle('hidden', !showApply);
+
+    const showReleaseLink = Boolean(u.releaseUrl) && (u.checkedAt > 0 || status === 'error');
+    linkRelease.classList.toggle('hidden', !showReleaseLink);
+    if (showReleaseLink) {
+      linkRelease.href = u.releaseUrl;
+    }
+
+    const showNotes = Boolean(u.hasUpdate && u.releaseNotes) && status !== 'restarting';
+    notes.classList.toggle('hidden', !showNotes);
+    if (showNotes) {
+      notes.textContent = u.releaseNotes;
+    }
+
+    if (justUpdated && status === 'idle') {
+      badge.className = 'badge ok';
+      badge.textContent = t('已更新至 v{version}', { version: justUpdated.version });
+      desc.textContent = justUpdated.needsAppRestart
+        ? t('已更新至 v{version}。如需在插件列表刷新版本号，可重启一次桌面 App。', { version: justUpdated.version })
+        : t('当前已是最新版本 (v{version})', { version: justUpdated.version });
+      return;
+    }
+
+    if (status === 'checking') {
+      badge.className = 'badge';
+      badge.textContent = t('检查中…');
+      desc.textContent = t('手动检查 GitHub Releases 获取新版本更新包。');
+    } else if (status === 'downloading') {
+      badge.className = 'badge info';
+      badge.textContent = t('下载中…');
+      desc.textContent = t('正在从 GitHub 下载更新包…');
+    } else if (status === 'installing') {
+      badge.className = 'badge info';
+      badge.textContent = t('安装中…');
+      desc.textContent = t('正在校验并安装更新文件（保留配对与设置数据）…');
+    } else if (status === 'restarting') {
+      const targetVer = pendingRestart?.version || u.updatedToVersion || u.latestVersion || curVer;
+      badge.className = 'badge info';
+      badge.textContent = t('重启中…');
+      desc.textContent = t('更新已写入，正在重启插件服务以加载 v{version}…', { version: targetVer });
+    } else if (status === 'updated') {
+      const targetVer = u.updatedToVersion || u.latestVersion || curVer;
+      badge.className = 'badge ok';
+      badge.textContent = t('已更新至 v{version}', { version: targetVer });
+      desc.textContent = t('已更新文件至 v{version}，请重启服务进程以生效。', { version: targetVer });
+    } else if (status === 'available') {
+      badge.className = 'badge info';
+      badge.textContent = t('有新版本 v{version}', { version: u.latestVersion });
+      if (!u.canApply) {
+        desc.textContent = t('发现新版本 v{version}，当前运行在源码开发目录，请使用 git pull 更新。', {
+          version: u.latestVersion,
+        });
+      } else if (!u.assetUrl) {
+        desc.textContent = t('发现新版本 v{version}，但该 Release 未附带 .zip 安装包，请点击右侧查看 Release。', {
+          version: u.latestVersion,
+        });
+      } else {
+        const sizeLabel = u.assetSize ? ` · ${formatBytes(u.assetSize)}` : '';
+        desc.textContent = t('发现新版本 v{version}（当前 v{current}）{size}', {
+          version: u.latestVersion,
+          current: curVer,
+          size: sizeLabel,
+        });
+      }
+    } else if (status === 'up_to_date') {
+      badge.className = 'badge ok';
+      badge.textContent = t('已是最新');
+      desc.textContent = t('当前已是最新版本 (v{version})', { version: curVer });
+    } else if (status === 'no_release') {
+      badge.className = 'badge';
+      badge.textContent = t('暂无发布');
+      desc.textContent = t('仓库暂未发布任何 Release 版本');
+    } else if (status === 'error') {
+      badge.className = 'badge warn';
+      badge.textContent = t('更新失败');
+      desc.textContent = t(u.error || '更新失败');
+    } else {
+      badge.className = 'badge';
+      badge.textContent = `v${curVer}`;
+      desc.textContent = t('手动检查 GitHub Releases 获取新版本更新包。');
+    }
   }
 
   async function refreshState() {
@@ -397,6 +568,64 @@
     const st = await apiPost('/api/panel/settings', { selectedIp: e.target.value });
     render(st);
     showToast(t('已切换局域网 IP 为 {ip}', { ip: e.target.value }));
+  });
+
+  $('btn-check-update').addEventListener('click', async () => {
+    if (updateActionBusy) return;
+    justUpdated = null;
+    updateActionBusy = true;
+    $('btn-check-update').disabled = true;
+    $('btn-check-update').textContent = t('检查中…');
+    try {
+      const st = await apiPost('/api/panel/update/check', {});
+      render(st);
+      const u = st.update || {};
+      if (u.status === 'available') {
+        showToast(t('发现新版本 v{version}', { version: u.latestVersion }));
+      } else if (u.status === 'up_to_date') {
+        showToast(t('当前已是最新版本'));
+      } else if (u.status === 'no_release') {
+        showToast(t('仓库暂未发布任何 Release 版本'));
+      } else if (u.status === 'error') {
+        showToast(t(u.error || '更新失败'));
+      }
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      updateActionBusy = false;
+      if (latestState) renderUpdateCard(latestState);
+    }
+  });
+
+  $('btn-apply-update').addEventListener('click', async () => {
+    if (updateActionBusy) return;
+    justUpdated = null;
+    updateActionBusy = true;
+    $('btn-apply-update').disabled = true;
+    $('btn-check-update').disabled = true;
+    $('btn-apply-update').textContent = t('更新中…');
+    try {
+      const st = await apiPost('/api/panel/update/apply', {});
+      const u = st.update || {};
+      if (u.status === 'restarting') {
+        pendingRestart = {
+          version: u.updatedToVersion || u.latestVersion,
+          needsAppRestart: Boolean(u.needsAppRestart),
+        };
+        showToast(t('正在重启以应用 v{version}…', { version: pendingRestart.version }));
+        setTimeout(refreshState, 1200);
+      } else if (u.status === 'updated') {
+        showToast(t('已更新至 v{version}', { version: u.updatedToVersion || u.latestVersion }));
+      } else if (u.status === 'error') {
+        showToast(t(u.error || '更新失败'));
+      }
+      render(st);
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      updateActionBusy = false;
+      if (latestState) renderUpdateCard(latestState);
+    }
   });
 
   $('btn-probe-ls').addEventListener('click', async () => {

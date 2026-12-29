@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AntigravityBridge } from './lib/antigravity.mjs';
@@ -24,10 +24,11 @@ import { readImageFile, resolveAppDataDir } from './lib/media.mjs';
 import { discoverLanInterfaces, isPrivateIp, normalizeIp, SettingsStore } from './lib/network.mjs';
 import { startPanelHost } from './lib/panel_host.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
+import { PluginUpdater, readPluginManifest } from './lib/updater.mjs';
 import { upgradeWebSocket } from './lib/ws.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const VERSION = '0.2.0';
+const DEFAULT_PLUGIN_DIR = resolve(__dirname, '..', '..');
 
 const APP_UI_PUBLIC_STATIC = {
   '/manifest.json': ['mobile/manifest.json', 'application/manifest+json; charset=utf-8'],
@@ -60,13 +61,17 @@ function resolveDataDir() {
 
 export function createRemoteHub({
   dataDir = resolveDataDir(),
+  pluginDir = DEFAULT_PLUGIN_DIR,
   appDataDir = resolveAppDataDir(),
   lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || '',
   csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '',
   listenHost = '0.0.0.0',
   portOverride = null,
   lsOptions = {},
+  updaterOptions = {},
 } = {}) {
+  const version = readPluginManifest(pluginDir).version;
+  const updater = new PluginUpdater({ pluginDir, ...updaterOptions });
   const settingsStore = new SettingsStore(dataDir);
   if (portOverride !== null) {
     settingsStore.data.port = portOverride;
@@ -238,7 +243,7 @@ export function createRemoteHub({
     }
 
     return {
-      version: VERSION,
+      version,
       hostLocale: readHostUiLocale(),
       settings,
       lan: {
@@ -252,6 +257,7 @@ export function createRemoteHub({
         pairUrl,
       },
       ls: lsStatus,
+      update: updater.getState(),
       pairing: {
         pin: pairing.pin,
         remainingSec: pairing.remainingSec,
@@ -308,7 +314,7 @@ export function createRemoteHub({
     const method = (req.method || 'GET').toUpperCase();
 
     if (method === 'GET' && pathname === '/__aglr/ping') {
-      return sendJson(res, 200, { ok: true, version: VERSION, serverTime: Date.now() });
+      return sendJson(res, 200, { ok: true, version, serverTime: Date.now() });
     }
     if (method === 'GET' && pathname === '/__aglr/pair') {
       return sendGatewayPairPage(res);
@@ -479,11 +485,20 @@ export function createRemoteHub({
     auth,
     bridge,
     settingsStore,
+    updater,
     getPanelState,
     startLanServer,
     stopLanServer,
     applySettings,
     probeLsNow,
+    checkForUpdates: async () => {
+      await updater.checkForUpdates();
+      return getPanelState();
+    },
+    applyUpdate: async () => {
+      await updater.applyUpdate();
+      return getPanelState();
+    },
     destroy,
     rotatePairing: () => {
       auth.rotatePairingCode();
@@ -515,5 +530,12 @@ if (isMain) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  await startPanelHost(hub, __dirname);
+  await startPanelHost(hub, __dirname, {
+    onHostReady: ({ isSidecarHost }) => {
+      if (isSidecarHost) {
+        // Antigravity restarts sidecars automatically (`restart_policy: always`).
+        hub.updater.setRestartHandler(shutdown);
+      }
+    },
+  });
 }

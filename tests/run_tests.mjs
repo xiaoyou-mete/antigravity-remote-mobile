@@ -6,10 +6,12 @@ import { getPassedCount } from './helpers.mjs';
 import { runLsDirectTests } from './ls_direct.test.mjs';
 import { runUiModelsTests } from './ui_models.test.mjs';
 import { runUiStreamTests } from './ui_stream.test.mjs';
+import { runUpdaterTests } from './updater.test.mjs';
 
 await runCoreTests();
 await runLsDirectTests();
 await runUiModelsTests();
 await runUiStreamTests();
+await runUpdaterTests();
 
 console.log(`\nAll ${getPassedCount()} test suites completed.`);

@@ -3,7 +3,7 @@ porta/
 
 # 交接文档与本地打包产物（不纳入版本管理）
 /HANDOVER.md
-/lan-remote-0.1.0.zip
+/lan-remote-*.zip
 
 # macOS
 .DS_Store

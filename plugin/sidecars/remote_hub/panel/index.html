@@ -13,7 +13,10 @@
       <div class="brand">
         <span class="status-dot" id="status-dot" aria-hidden="true"></span>
         <div>
-          <h1 class="title">LAN Remote</h1>
+          <div class="title-row">
+            <h1 class="title">LAN Remote</h1>
+            <span class="version-pill" id="version-pill">v0.1.0</span>
+          </div>
           <p class="subtitle" id="status-sub" data-i18n="正在启动局域网服务…">正在启动局域网服务…</p>
         </div>
       </div>
@@ -73,6 +76,26 @@
       </div>
       <div id="device-list" class="device-list">
         <div class="empty" data-i18n="暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。">暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。</div>
+      </div>
+    </section>
+
+    <!-- Plugin Updates Card -->
+    <section class="card" id="card-update">
+      <div class="row-between">
+        <div style="min-width:0">
+          <div class="section-label" data-i18n="插件更新">插件更新</div>
+          <div class="desc" id="update-desc" data-i18n="手动检查 GitHub Releases 获取新版本更新包。">手动检查 GitHub Releases 获取新版本更新包。</div>
+        </div>
+        <span class="badge" id="update-badge">v0.1.0</span>
+      </div>
+      <div id="update-notes" class="release-notes hidden"></div>
+      <div class="divider"></div>
+      <div class="row-between update-footer">
+        <div class="update-actions">
+          <button type="button" class="btn sm" id="btn-check-update" data-i18n="检查更新">检查更新</button>
+          <button type="button" class="btn sm primary hidden" id="btn-apply-update" data-i18n="下载并更新">下载并更新</button>
+        </div>
+        <a class="link-btn hidden" id="link-release" href="#" target="_blank" rel="noopener noreferrer" data-i18n="查看 Release">查看 Release</a>
       </div>
     </section>
 

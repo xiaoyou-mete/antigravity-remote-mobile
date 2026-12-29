@@ -1,8 +1,10 @@
 {
   "name": "lan-remote",
   "displayName": "LAN Remote",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-relay LAN mobile web remote control for Antigravity Desktop App with QR code pairing and direct Language Server streaming.",
+  "homepage": "https://github.com/xiaoyou-mete/antigravity-remote-mobile",
+  "repository": "https://github.com/xiaoyou-mete/antigravity-remote-mobile",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open the LAN Remote panel to pair my phone over local Wi-Fi",

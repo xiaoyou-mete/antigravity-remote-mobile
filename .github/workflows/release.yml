@@ -1,0 +1,98 @@
+name: Release Plugin Zip
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<plugin.json version>)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark as prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Resolve and validate version
+        id: meta
+        run: |
+          VERSION=$(node -e "const p = JSON.parse(require('fs').readFileSync('plugin/plugin.json', 'utf8')); console.log(p.version || '');")
+          if [ -z "$VERSION" ]; then
+            echo "Error: plugin/plugin.json missing version" >&2
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "Error: Git tag ($TAG) does not match plugin/plugin.json version (v${VERSION})" >&2
+              exit 1
+            fi
+          else
+            INPUT_TAG="${{ inputs.tag }}"
+            TAG="${INPUT_TAG:-v${VERSION}}"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "Error: Input tag ($TAG) does not match plugin/plugin.json version (v${VERSION})" >&2
+              exit 1
+            fi
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=lan-remote-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Package plugin zip and checksums
+        run: |
+          STAGE_DIR="dist/stage"
+          OUT_DIR="dist/release"
+          rm -rf "$STAGE_DIR" "$OUT_DIR"
+          mkdir -p "$STAGE_DIR" "$OUT_DIR"
+
+          rsync -a \
+            --exclude '.DS_Store' \
+            --exclude '._*' \
+            --exclude '.data' \
+            --exclude 'node_modules' \
+            --exclude '*.tmp' \
+            plugin/ "$STAGE_DIR/plugin/"
+
+          cp install.sh INSTALL.md README.md README.en.md "$STAGE_DIR/"
+          chmod +x "$STAGE_DIR/install.sh"
+
+          (cd "$STAGE_DIR" && zip -qr "../../${OUT_DIR}/${{ steps.meta.outputs.zip_name }}" .)
+          (cd "$OUT_DIR" && sha256sum "${{ steps.meta.outputs.zip_name }}" > SHA256SUMS.txt)
+
+          echo "Packaged artifacts:"
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "LAN Remote ${{ steps.meta.outputs.tag }}"
+          prerelease: ${{ inputs.prerelease || contains(steps.meta.outputs.version, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/release/${{ steps.meta.outputs.zip_name }}
+            dist/release/SHA256SUMS.txt
