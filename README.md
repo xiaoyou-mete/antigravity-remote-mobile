@@ -1,5 +1,7 @@
 # Antigravity LAN Remote
 
+[简体中文](./README.md) | [English](./README.en.md)
+
 一款内置于 **Antigravity 桌面 App** 的纯局域网手机远控扩展插件（Plugin + Sidecar UI Extension），无需外网中转、无需安装 `agy` CLI、不改变现有桌面 App 使用习惯，随反重力客户端自动启停。
 
 ## 核心特性
