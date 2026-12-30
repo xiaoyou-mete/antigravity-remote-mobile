@@ -276,6 +276,18 @@
     <img id="lightbox-img" alt="预览图片" data-i18n-alt="预览图片">
   </div>
 
+  <!-- Level 2 In-App Floating Notification Banner -->
+  <div id="notify-banner" class="notify-banner hidden" role="status" aria-live="polite">
+    <button type="button" class="notify-banner-main" id="notify-banner-open">
+      <span class="notify-banner-ic" id="notify-banner-ic" aria-hidden="true"></span>
+      <span class="notify-banner-copy">
+        <span class="notify-banner-title" id="notify-banner-title"></span>
+        <span class="notify-banner-body" id="notify-banner-body"></span>
+      </span>
+    </button>
+    <button type="button" class="notify-banner-close" id="notify-banner-close" aria-label="关闭通知" data-i18n-aria-label="关闭通知">×</button>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/js/i18n.js"></script>

@@ -98,11 +98,136 @@ export function discoverLanInterfaces() {
   };
 }
 
+export const WEBHOOK_PROVIDERS = new Set(['bark', 'feishu', 'wecom', 'dingtalk', 'ntfy', 'telegram', 'custom']);
+export const NOTIFICATION_SCOPES = new Set(['all', 'mobile_only']);
+export const DESKTOP_MUTE_MODES = new Set(['active', 'unlocked', 'off']);
+
+export const DEFAULT_NOTIFICATION_SETTINGS = {
+  enabled: true,
+  inAppEnabled: true,
+  soundEnabled: false,
+  events: {
+    approval: true,
+    completed: true,
+    error: true,
+  },
+  scope: 'all',
+  graceSeconds: 5,
+  completedGraceSeconds: 15,
+  desktopMuteMode: 'active',
+  desktopIdleSeconds: 60,
+  webhook: {
+    enabled: false,
+    provider: 'bark',
+    url: '',
+    telegramChatId: '',
+    customTemplate: '',
+  },
+};
+
+export function sanitizeNotificationSettings(raw, base = DEFAULT_NOTIFICATION_SETTINGS) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const b = base && typeof base === 'object' ? base : DEFAULT_NOTIFICATION_SETTINGS;
+  const srcEvents = src.events && typeof src.events === 'object' ? src.events : {};
+  const baseEvents = b.events && typeof b.events === 'object' ? b.events : DEFAULT_NOTIFICATION_SETTINGS.events;
+  const srcWebhook = src.webhook && typeof src.webhook === 'object' ? src.webhook : {};
+  const baseWebhook = b.webhook && typeof b.webhook === 'object' ? b.webhook : DEFAULT_NOTIFICATION_SETTINGS.webhook;
+
+  let graceSeconds = Number.isInteger(b.graceSeconds) ? b.graceSeconds : DEFAULT_NOTIFICATION_SETTINGS.graceSeconds;
+  if (src.graceSeconds !== undefined) {
+    const g = Math.round(Number(src.graceSeconds));
+    if (Number.isFinite(g) && g >= 0 && g <= 60) graceSeconds = g;
+  }
+
+  let completedGraceSeconds = Number.isInteger(b.completedGraceSeconds)
+    ? b.completedGraceSeconds
+    : DEFAULT_NOTIFICATION_SETTINGS.completedGraceSeconds;
+  if (src.completedGraceSeconds !== undefined) {
+    const cg = Math.round(Number(src.completedGraceSeconds));
+    if (Number.isFinite(cg) && cg >= 0 && cg <= 120) completedGraceSeconds = cg;
+  }
+
+  const desktopMuteMode =
+    typeof src.desktopMuteMode === 'string' && DESKTOP_MUTE_MODES.has(src.desktopMuteMode)
+      ? src.desktopMuteMode
+      : DESKTOP_MUTE_MODES.has(b.desktopMuteMode)
+        ? b.desktopMuteMode
+        : 'active';
+
+  let desktopIdleSeconds = Number.isInteger(b.desktopIdleSeconds)
+    ? b.desktopIdleSeconds
+    : DEFAULT_NOTIFICATION_SETTINGS.desktopIdleSeconds;
+  if (src.desktopIdleSeconds !== undefined) {
+    const di = Math.round(Number(src.desktopIdleSeconds));
+    if (Number.isFinite(di) && di >= 10 && di <= 600) desktopIdleSeconds = di;
+  }
+
+  const provider =
+    typeof srcWebhook.provider === 'string' && WEBHOOK_PROVIDERS.has(srcWebhook.provider)
+      ? srcWebhook.provider
+      : WEBHOOK_PROVIDERS.has(baseWebhook.provider)
+        ? baseWebhook.provider
+        : 'bark';
+
+  const scope =
+    typeof src.scope === 'string' && NOTIFICATION_SCOPES.has(src.scope)
+      ? src.scope
+      : NOTIFICATION_SCOPES.has(base.scope)
+        ? base.scope
+        : 'all';
+
+  let url = typeof baseWebhook.url === 'string' ? baseWebhook.url : '';
+  if (typeof srcWebhook.url === 'string') {
+    const trimmed = srcWebhook.url.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+      url = trimmed.slice(0, 2048);
+    }
+  }
+
+  const telegramChatId =
+    typeof srcWebhook.telegramChatId === 'string'
+      ? srcWebhook.telegramChatId.trim().slice(0, 128)
+      : typeof baseWebhook.telegramChatId === 'string'
+        ? baseWebhook.telegramChatId
+        : '';
+
+  const customTemplate =
+    typeof srcWebhook.customTemplate === 'string'
+      ? srcWebhook.customTemplate.slice(0, 4096)
+      : typeof baseWebhook.customTemplate === 'string'
+        ? baseWebhook.customTemplate
+        : '';
+
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : Boolean(b.enabled),
+    inAppEnabled: typeof src.inAppEnabled === 'boolean' ? src.inAppEnabled : Boolean(b.inAppEnabled),
+    soundEnabled: typeof src.soundEnabled === 'boolean' ? src.soundEnabled : Boolean(b.soundEnabled),
+    events: {
+      approval: typeof srcEvents.approval === 'boolean' ? srcEvents.approval : Boolean(baseEvents.approval),
+      completed: typeof srcEvents.completed === 'boolean' ? srcEvents.completed : Boolean(baseEvents.completed),
+      error: typeof srcEvents.error === 'boolean' ? srcEvents.error : Boolean(baseEvents.error),
+    },
+    scope,
+    graceSeconds,
+    completedGraceSeconds,
+    desktopMuteMode,
+    desktopIdleSeconds,
+    webhook: {
+      enabled: typeof srcWebhook.enabled === 'boolean' ? srcWebhook.enabled : Boolean(baseWebhook.enabled),
+      provider,
+      url,
+      telegramChatId,
+      customTemplate,
+    },
+  };
+}
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
   port: 8787,
   selectedIp: '',
   strictLanOnly: true,
+  notifications: sanitizeNotificationSettings(),
 };
 
 export function atomicWriteJson(filePath, data, mode = 0o600) {
@@ -131,24 +256,31 @@ export class SettingsStore {
         const p = Number(saved.port);
         if (Number.isInteger(p) && p >= 1024 && p <= 65535) data.port = p;
       }
+      data.notifications = sanitizeNotificationSettings(saved.notifications, DEFAULT_NOTIFICATION_SETTINGS);
       return data;
     } catch {
-      return { ...DEFAULT_SETTINGS };
+      return { ...DEFAULT_SETTINGS, notifications: sanitizeNotificationSettings() };
     }
   }
 
   get() {
-    return { ...this.data };
+    return {
+      ...this.data,
+      notifications: sanitizeNotificationSettings(this.data.notifications, DEFAULT_NOTIFICATION_SETTINGS),
+    };
   }
 
   update(patch) {
-    const next = { ...this.data };
+    const next = this.get();
     if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
     if (typeof patch.strictLanOnly === 'boolean') next.strictLanOnly = patch.strictLanOnly;
     if (typeof patch.selectedIp === 'string') next.selectedIp = patch.selectedIp.trim();
     if (patch.port !== undefined) {
       const p = Number(patch.port);
       if (Number.isInteger(p) && p >= 1024 && p <= 65535) next.port = p;
+    }
+    if (patch.notifications && typeof patch.notifications === 'object') {
+      next.notifications = sanitizeNotificationSettings(patch.notifications, next.notifications);
     }
     this.data = next;
     try {

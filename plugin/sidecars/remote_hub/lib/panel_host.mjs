@@ -41,6 +41,7 @@ export async function startPanelHost(hub, baseDir, { onHostReady = null } = {}) 
     app.api('/api/panel/rotate', () => hub.rotatePairing(), 'POST');
     app.api('/api/panel/settings', (data) => hub.applySettings(data || {}), 'POST');
     app.api('/api/panel/probe-ls', () => hub.probeLsNow(), 'POST');
+    app.api('/api/panel/notifications/test', (data) => hub.testNotificationWebhook(data?.webhook || null), 'POST');
     app.api('/api/panel/update/check', () => hub.checkForUpdates(), 'POST');
     app.api('/api/panel/update/apply', () => hub.applyUpdate(), 'POST');
     app.api(
@@ -90,6 +91,9 @@ export async function startPanelHost(hub, baseDir, { onHostReady = null } = {}) 
       if (url.pathname === '/api/panel/rotate') return sendJson(res, 200, hub.rotatePairing());
       if (url.pathname === '/api/panel/settings') return sendJson(res, 200, await hub.applySettings(body));
       if (url.pathname === '/api/panel/probe-ls') return sendJson(res, 200, await hub.probeLsNow());
+      if (url.pathname === '/api/panel/notifications/test') {
+        return sendJson(res, 200, await hub.testNotificationWebhook(body?.webhook || null));
+      }
       if (url.pathname === '/api/panel/update/check') return sendJson(res, 200, await hub.checkForUpdates());
       if (url.pathname === '/api/panel/update/apply') return sendJson(res, 200, await hub.applyUpdate());
       if (url.pathname === '/api/panel/rename') {

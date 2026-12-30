@@ -23,6 +23,7 @@ import { RPCClient } from './lib/ls/rpc.mjs';
 import { syncPluginManifestLocale } from './lib/manifest_i18n.mjs';
 import { readImageFile, resolveAppDataDir } from './lib/media.mjs';
 import { discoverLanInterfaces, isPrivateIp, normalizeIp, SettingsStore } from './lib/network.mjs';
+import { NotificationManager } from './lib/notifications.mjs';
 import { startPanelHost } from './lib/panel_host.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
 import { PluginUpdater, readPluginManifest } from './lib/updater.mjs';
@@ -80,6 +81,7 @@ export function createRemoteHub({
   portOverride = null,
   lsOptions = {},
   updaterOptions = {},
+  notificationOptions = {},
   manifestLocaleOptions = {},
   syncManifestLocale = true,
 } = {}) {
@@ -144,9 +146,35 @@ export function createRemoteHub({
   };
   let lsProbeInFlight = null;
 
+  let lanServer = null;
+  let lanState = {
+    running: false,
+    listenPort: settingsStore.get().port,
+    error: '',
+  };
+
+  function getCurrentBaseUrl() {
+    const net = resolveActiveIp();
+    const port = lanState.running ? lanState.listenPort : settingsStore.get().port;
+    return `http://${net.activeIp}:${port}`;
+  }
+
+  const notifications = new NotificationManager({
+    settingsStore,
+    lsApi,
+    router: lsRouter,
+    getBaseUrl: getCurrentBaseUrl,
+    logger: { warn: console.warn, error: console.error },
+    ...notificationOptions,
+  });
+
+  lsApi.signals.on('mobile_activity', (id) => notifications.touchMobileConversation(id));
+  lsApi.signals.on('user_cancel', (id) => notifications.markUserCanceled(id));
+
   const auth = new AuthManager(dataDir, {
     onRevoke: (revokedIds) => {
       const idSet = new Set(revokedIds);
+      for (const id of idSet) notifications.revokeDevice(id);
       for (const client of [...wsClients]) {
         if (idSet.has(client.meta.deviceId)) {
           client.sendJson({ type: 'revoked', reason: '此设备已被电脑端移除配对' });
@@ -155,13 +183,6 @@ export function createRemoteHub({
       }
     },
   });
-
-  let lanServer = null;
-  let lanState = {
-    running: false,
-    listenPort: settingsStore.get().port,
-    error: '',
-  };
 
   async function handleExchangePairing(req, res, remoteIp) {
     let body;
@@ -261,6 +282,9 @@ export function createRemoteHub({
     for (const c of wsClients) {
       if (!c.closed && c.meta.deviceId) ids.add(c.meta.deviceId);
     }
+    for (const s of notifications.sseClients.values()) {
+      if (s.deviceId) ids.add(s.deviceId);
+    }
     return ids;
   }
 
@@ -345,6 +369,7 @@ export function createRemoteHub({
         pairUrl,
       },
       ls: lsStatus,
+      notifications: notifications.getPresenceSummary(),
       update: updater.getState(),
       pairing: {
         pin: pairing.pin,
@@ -458,6 +483,35 @@ export function createRemoteHub({
       if (method === 'GET' && (pathname === '/api/media' || pathname === '/api/files')) {
         return serveBrainMedia(res, url, lsApi.getKnownWorkspacePaths());
       }
+      if (method === 'GET' && pathname === '/api/notifications/stream') {
+        notifications.attachSseClient(req, res, {
+          deviceId: device.id,
+          clientId: url.searchParams.get('clientId') || '',
+        });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/notifications/presence') {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+        return sendJson(res, 200, notifications.updatePresence({ ...body, deviceId: device.id }));
+      }
+      if (method === 'POST' && pathname === '/api/notifications/read') {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+        return sendJson(
+          res,
+          200,
+          notifications.markConversationRead(body?.conversationId, { stepCount: body?.stepCount })
+        );
+      }
       const handled = await lsApi.handleRequest(req, res, url);
       if (!handled) sendJson(res, 404, { error: 'Not found' });
       return;
@@ -538,6 +592,7 @@ export function createRemoteHub({
         const actualPort = typeof addr === 'object' && addr ? addr.port : targetPort;
         lanServer = server;
         lanState = { running: true, listenPort: actualPort, error: '' };
+        notifications.start();
         resolve({ ok: true, port: actualPort });
       });
     });
@@ -548,6 +603,12 @@ export function createRemoteHub({
       client.close(1001, 'LAN server stopped');
     }
     wsClients.clear();
+    for (const entry of [...notifications.sseClients.values()]) {
+      try {
+        entry.res.end();
+      } catch {}
+    }
+    notifications.sseClients.clear();
 
     if (!lanServer) {
       lanState.running = false;
@@ -576,6 +637,10 @@ export function createRemoteHub({
       await startLanServer();
     }
 
+    if (patch && patch.notifications) {
+      notifications.onSettingsUpdated();
+    }
+
     if (!lsStatus.checkedAt) {
       await refreshLsStatus(true);
     }
@@ -585,6 +650,7 @@ export function createRemoteHub({
 
   async function destroy() {
     clearInterval(keepaliveTimer);
+    notifications.destroy();
     await stopLanServer();
   }
 
@@ -593,11 +659,16 @@ export function createRemoteHub({
     bridge,
     settingsStore,
     updater,
+    notifications,
     getPanelState,
     startLanServer,
     stopLanServer,
     applySettings,
     probeLsNow,
+    testNotificationWebhook: async (overrideWebhook = null) => {
+      const result = await notifications.sendTestWebhook(overrideWebhook);
+      return { ok: result.ok, result, state: getPanelState() };
+    },
     checkForUpdates: async () => {
       await updater.checkForUpdates();
       return getPanelState();

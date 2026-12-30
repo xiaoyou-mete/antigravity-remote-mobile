@@ -99,6 +99,152 @@
       </div>
     </section>
 
+    <!-- Notification Push Settings -->
+    <details class="card accordion" id="card-notifications">
+      <summary class="accordion-head">
+        <span class="section-label" data-i18n="通知推送">通知推送</span>
+        <span class="accordion-right">
+          <span class="badge" id="notify-badge" data-i18n="仅站内">仅站内</span>
+          <span class="chevron" aria-hidden="true">▾</span>
+        </span>
+      </summary>
+      <div class="accordion-body">
+        <div class="desc" data-i18n="当前会话页内静默；切到列表/其他会话弹站内横幅；锁屏或离线时走第三方 Webhook 推送。">当前会话页内静默；切到列表/其他会话弹站内横幅；锁屏或离线时走第三方 Webhook 推送。</div>
+
+        <label class="toggle-row compact">
+          <span data-i18n="启用通知推送">启用通知推送</span>
+          <span class="switch">
+            <input type="checkbox" id="toggle-notify-enabled">
+            <span class="switch-track"></span>
+          </span>
+        </label>
+
+        <div id="notify-config-body" class="notify-section">
+          <div class="field">
+            <label data-i18n="触发事件">触发事件</label>
+            <div class="event-chips">
+              <label class="event-chip"><input type="checkbox" id="chk-notify-approval"><span data-i18n="等待审批">等待审批</span></label>
+              <label class="event-chip"><input type="checkbox" id="chk-notify-completed"><span data-i18n="任务完成">任务完成</span></label>
+              <label class="event-chip"><input type="checkbox" id="chk-notify-error"><span data-i18n="任务报错">任务报错</span></label>
+            </div>
+          </div>
+
+          <label class="toggle-row compact">
+            <span data-i18n="手机端站内悬浮提醒（切列表/其他会话时）">手机端站内悬浮提醒（切列表/其他会话时）</span>
+            <span class="switch">
+              <input type="checkbox" id="toggle-notify-inapp">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <label class="toggle-row compact">
+            <span data-i18n="站内提醒播放轻提示音">站内提醒播放轻提示音</span>
+            <span class="switch">
+              <input type="checkbox" id="toggle-notify-sound">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <div class="field">
+            <label for="select-notify-scope" data-i18n="通知范围">通知范围</label>
+            <select id="select-notify-scope">
+              <option value="all" data-i18n="全部会话">全部会话</option>
+              <option value="mobile_only" data-i18n="仅手机参与会话">仅手机参与会话</option>
+            </select>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="select-notify-grace" data-i18n="审批离线延迟">审批离线延迟</label>
+              <select id="select-notify-grace">
+                <option value="0" data-i18n="立即 (0s)">立即 (0s)</option>
+                <option value="5" data-i18n="5 秒（推荐）">5 秒（推荐）</option>
+                <option value="10" data-i18n="10 秒">10 秒</option>
+                <option value="15" data-i18n="15 秒">15 秒</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="select-notify-completed-grace" data-i18n="完成离线延迟（未读才推）">完成离线延迟（未读才推）</label>
+              <select id="select-notify-completed-grace">
+                <option value="0" data-i18n="立即 (0s)">立即 (0s)</option>
+                <option value="5" data-i18n="5 秒">5 秒</option>
+                <option value="10" data-i18n="10 秒">10 秒</option>
+                <option value="15" data-i18n="15 秒（推荐）">15 秒（推荐）</option>
+                <option value="30" data-i18n="30 秒">30 秒</option>
+                <option value="60" data-i18n="60 秒">60 秒</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="select-desktop-mute-mode" data-i18n="电脑端免打扰（仅对手机离线 Webhook 生效）">电脑端免打扰（仅对手机离线 Webhook 生效）</label>
+            <select id="select-desktop-mute-mode">
+              <option value="active" data-i18n="键鼠活跃时静默（延迟后检查）">键鼠活跃时静默（延迟后检查）</option>
+              <option value="unlocked" data-i18n="仅电脑锁屏 / 息屏时推送">仅电脑锁屏 / 息屏时推送</option>
+              <option value="off" data-i18n="关闭电脑端检测（仅看手机状态）">关闭电脑端检测（仅看手机状态）</option>
+            </select>
+          </div>
+
+          <div class="field" id="field-desktop-idle-sec">
+            <label for="select-desktop-idle-sec" data-i18n="离开电脑判定时长（键鼠无操作超此时长才推）">离开电脑判定时长（键鼠无操作超此时长才推）</label>
+            <select id="select-desktop-idle-sec">
+              <option value="30" data-i18n="30 秒">30 秒</option>
+              <option value="60" data-i18n="60 秒（推荐）">60 秒（推荐）</option>
+              <option value="120" data-i18n="2 分钟">2 分钟</option>
+              <option value="300" data-i18n="5 分钟">5 分钟</option>
+            </select>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="toggle-row compact">
+            <span data-i18n="离线/锁屏 Webhook 推送">离线/锁屏 Webhook 推送</span>
+            <span class="switch">
+              <input type="checkbox" id="toggle-webhook-enabled">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <div class="field">
+            <label for="select-webhook-provider" data-i18n="推送渠道">推送渠道</label>
+            <select id="select-webhook-provider">
+              <option value="bark">Bark (iOS)</option>
+              <option value="feishu" data-i18n="飞书机器人">飞书机器人</option>
+              <option value="wecom" data-i18n="企业微信机器人">企业微信机器人</option>
+              <option value="dingtalk" data-i18n="钉钉机器人">钉钉机器人</option>
+              <option value="ntfy">ntfy (Android / Web)</option>
+              <option value="telegram">Telegram Bot</option>
+              <option value="custom" data-i18n="自定义 JSON Webhook">自定义 JSON Webhook</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="input-webhook-url" data-i18n="Webhook 地址">Webhook 地址</label>
+            <input id="input-webhook-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.day.app/你的Key">
+            <div class="field-hint" id="webhook-url-hint"></div>
+          </div>
+
+          <div class="field hidden" id="field-telegram-chat-id">
+            <label for="input-telegram-chat-id">Telegram Chat ID</label>
+            <input id="input-telegram-chat-id" type="text" autocomplete="off" spellcheck="false" placeholder="123456789">
+          </div>
+
+          <div class="field hidden" id="field-custom-template">
+            <label for="input-custom-template" data-i18n="自定义 JSON 模板（留空使用默认结构）">自定义 JSON 模板（留空使用默认结构）</label>
+            <textarea id="input-custom-template" rows="3" spellcheck="false" placeholder='{"title":"{{title}}","body":"{{body}}","url":"{{url}}"}'></textarea>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" class="btn sm" id="btn-save-notify" disabled data-i18n="保存推送配置">保存推送配置</button>
+            <button type="button" class="btn sm" id="btn-test-notify" data-i18n="发送测试通知">发送测试通知</button>
+          </div>
+
+          <div class="field-hint hidden" id="notify-save-hint"></div>
+          <div class="desc hidden" id="notify-last-result"></div>
+        </div>
+      </div>
+    </details>
+
     <!-- Network & Diagnostics -->
     <details class="card accordion">
       <summary class="accordion-head">

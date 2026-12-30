@@ -78,14 +78,25 @@
     }
   }
 
-  // Absorb ?session=... fallback from cookie-restricted WebViews and clean URL bar
+  // Absorb ?session=... fallback and ?c=<cascadeId> deep-link, then clean URL bar
+  let initialDeepLinkConvId = '';
   try {
     if (typeof location !== 'undefined' && location?.search) {
       const sp = new URLSearchParams(location.search);
+      let urlChanged = false;
       const urlSession = (sp.get('session') || '').trim();
       if (urlSession) {
         saveSession(urlSession);
         sp.delete('session');
+        urlChanged = true;
+      }
+      const deepConv = (sp.get('c') || '').trim();
+      if (deepConv) {
+        initialDeepLinkConvId = deepConv;
+        sp.delete('c');
+        urlChanged = true;
+      }
+      if (urlChanged) {
         const nextSearch = sp.toString();
         const nextUrl = (location.pathname || '/') + (nextSearch ? `?${nextSearch}` : '') + (location.hash || '');
         if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
@@ -235,6 +246,11 @@
     unreadIds: loadUnreadSet(),
     prevStatusById: new Map(),
     listPollTimer: null,
+    clientId: `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    notifySource: null,
+    notifyBannerTimer: null,
+    notifyBannerConvId: '',
+    notifyBannerType: '',
     renderScheduled: false,
     streamObserver: null,
     gen: 0,
@@ -376,7 +392,25 @@
     return true;
   }
 
-  function markConversationSeen(id, summary, { stepsOverride = 0, nowFallback = false } = {}) {
+  function notifyConversationRead(id, stepCount = 0) {
+    if (!id) return;
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      const savedSession = getSavedSession();
+      if (savedSession) headers['X-AGLR-Session'] = savedSession;
+      fetch('/api/notifications/read', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers,
+        body: JSON.stringify({ conversationId: id, stepCount: Number(stepCount || 0) }),
+      }).catch(() => {});
+    } catch {
+      // non-fatal
+    }
+  }
+
+  function markConversationSeen(id, summary, { stepsOverride = 0, nowFallback = false, syncServer = true } = {}) {
     if (!id) return false;
     let changed = false;
     if (state.unreadIds.delete(id)) {
@@ -391,6 +425,9 @@
       state.seenById.set(id, { ts: nextTs, steps: nextSteps });
       saveSeenMap(state.seenById);
       changed = true;
+    }
+    if (syncServer) {
+      notifyConversationRead(id, nextSteps);
     }
     return changed;
   }
@@ -683,7 +720,7 @@
     state.wsStatusKnown = false;
   }
 
-  async function openConversation(cascadeId) {
+  async function openConversation(cascadeId, { scrollToApproval = false } = {}) {
     state.gen += 1;
     const gen = state.gen;
     closeWs();
@@ -710,9 +747,13 @@
     $('ws-banner')?.classList.add('hidden');
     $('chat-stream').innerHTML = `<div class="list-empty">${esc(t('正在加载会话流…'))}</div>`;
     markConversationSeen(cascadeId, hit?.summary);
+    if (state.notifyBannerConvId && state.notifyBannerConvId === cascadeId) {
+      hideInAppBanner();
+    }
     renderConversationList();
     updateBackButtonBadge();
     renderChatHeader();
+    reportPresence();
 
     try {
       const total = state.activeSummary?.stepCount || 0;
@@ -730,6 +771,12 @@
       state.hasMore = offset > 0;
 
       streamCtrl.renderStream();
+      if (scrollToApproval) {
+        const target = $('chat-stream')?.querySelector?.('[data-approval-waiting="1"]');
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
       connectWs(cascadeId, state.endOffset, gen);
     } catch (err) {
       if (gen !== state.gen) return;
@@ -1278,6 +1325,7 @@
     setStatusDot('ws-pill', 'ok', t('就绪'));
     renderConversationList();
     renderChatHeader();
+    reportPresence();
     $('composer-input')?.focus();
   }
 
@@ -1443,6 +1491,7 @@
     $('view-app').classList.remove('in-chat');
     renderConversationList();
     updateBackButtonBadge();
+    reportPresence();
     loadConversations({ silent: true });
   });
 
@@ -1842,8 +1891,163 @@
     handleSend();
   });
 
+  function playNotifyChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (typeof Ctx !== 'function') return;
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.23);
+      osc.onended = () => {
+        try {
+          ctx.close();
+        } catch {}
+      };
+    } catch {
+      // Ignore autoplay restrictions
+    }
+  }
+
+  function hideInAppBanner() {
+    clearTimeout(state.notifyBannerTimer);
+    state.notifyBannerTimer = null;
+    state.notifyBannerConvId = '';
+    state.notifyBannerType = '';
+    $('notify-banner')?.classList.add('hidden');
+  }
+
+  function showInAppBanner(ev) {
+    const banner = $('notify-banner');
+    const icEl = $('notify-banner-ic');
+    const titleEl = $('notify-banner-title');
+    const bodyEl = $('notify-banner-body');
+    if (!banner || !titleEl || !bodyEl) return;
+
+    const type = String(ev?.type || 'task_completed');
+    state.notifyBannerConvId = String(ev?.conversationId || '');
+    state.notifyBannerType = type;
+
+    banner.classList.remove('is-approval', 'is-completed', 'is-error', 'hidden');
+    if (type === 'approval_required') {
+      banner.classList.add('is-approval');
+      if (icEl) icEl.innerHTML = SVG_ICONS.waitingApproval;
+    } else if (type === 'task_error') {
+      banner.classList.add('is-error');
+      if (icEl) icEl.innerHTML = SVG_ICONS.warnTriangle;
+    } else {
+      banner.classList.add('is-completed');
+      if (icEl) icEl.innerHTML = '<span class="conv-unread-dot"></span>';
+    }
+
+    titleEl.textContent = ev?.title || (type === 'approval_required' ? t('等待审批') : type === 'task_error' ? t('任务出错') : t('任务完成'));
+    bodyEl.textContent = ev?.body || '';
+
+    if (ev?.soundEnabled) playNotifyChime();
+
+    clearTimeout(state.notifyBannerTimer);
+    const ttl = type === 'approval_required' ? 10_000 : 6000;
+    state.notifyBannerTimer = setTimeout(hideInAppBanner, ttl);
+  }
+
+  $('notify-banner-open')?.addEventListener('click', () => {
+    const targetId = state.notifyBannerConvId;
+    const isApproval = state.notifyBannerType === 'approval_required';
+    hideInAppBanner();
+    if (targetId) {
+      openConversation(targetId, { scrollToApproval: isApproval });
+    }
+  });
+
+  $('notify-banner-close')?.addEventListener('click', () => {
+    hideInAppBanner();
+  });
+
+  function reportPresence({ beacon = false, forceHidden = false } = {}) {
+    try {
+      const visible = forceHidden ? false : document.visibilityState === 'visible';
+      const activeId = state.activeId || '';
+      const viewingActive = Boolean(visible && activeId && isViewingConversation(activeId));
+      const stepCount = viewingActive ? Math.max(state.endOffset || 0, Number(state.activeSummary?.stepCount || 0)) : 0;
+      const payload = JSON.stringify({
+        clientId: state.clientId,
+        visible,
+        activeId,
+        viewingActive,
+        stepCount,
+      });
+      const savedSession = getSavedSession();
+      if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const qs = savedSession ? `?session=${encodeURIComponent(savedSession)}` : '';
+        const body = typeof Blob === 'function' ? new Blob([payload], { type: 'application/json' }) : payload;
+        navigator.sendBeacon(`/api/notifications/presence${qs}`, body);
+        return;
+      }
+      const headers = { 'Content-Type': 'application/json' };
+      if (savedSession) headers['X-AGLR-Session'] = savedSession;
+      fetch('/api/notifications/presence', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers,
+        body: payload,
+      }).catch(() => {});
+    } catch {
+      // non-fatal
+    }
+  }
+
+  function connectNotificationStream() {
+    if (typeof EventSource !== 'function') return;
+    if (state.notifySource) {
+      try {
+        state.notifySource.close();
+      } catch {}
+      state.notifySource = null;
+    }
+    const qs = new URLSearchParams({ clientId: state.clientId });
+    const savedSession = getSavedSession();
+    if (savedSession) qs.set('session', savedSession);
+    const es = new EventSource(`/api/notifications/stream?${qs.toString()}`);
+    state.notifySource = es;
+
+    es.addEventListener('hello', () => {
+      reportPresence();
+    });
+    es.addEventListener('revoked', () => {
+      try {
+        es.close();
+      } catch {}
+      clearSavedSession();
+      location.replace('/__aglr/pair');
+    });
+    es.addEventListener('notify', (e) => {
+      let ev;
+      try {
+        ev = JSON.parse(e.data || '{}');
+      } catch {
+        return;
+      }
+      loadConversations({ silent: true });
+      if (!ev?.conversationId || !isViewingConversation(ev.conversationId)) {
+        showInAppBanner(ev);
+      }
+    });
+  }
+
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    const isVisible = document.visibilityState === 'visible';
+    reportPresence({ beacon: !isVisible });
+    if (isVisible) {
       if (state.activeId && isViewingConversation(state.activeId)) {
         if (markConversationSeen(state.activeId, state.activeSummary, { stepsOverride: state.endOffset })) {
           renderConversationList();
@@ -1859,7 +2063,11 @@
       }
     }
   });
+  window.addEventListener('pagehide', () => {
+    reportPresence({ beacon: true, forceHidden: true });
+  });
   window.addEventListener('online', () => {
+    reportPresence();
     if (state.activeId && !state.wsConnected) {
       state.reconnectDelay = 300;
       connectWs(state.activeId, state.endOffset, state.gen);
@@ -1897,6 +2105,7 @@
       if (document.visibilityState === 'visible') {
         loadConversations({ silent: true }).finally(scheduleListPoll);
         loadHealth();
+        reportPresence();
       } else {
         scheduleListPoll();
       }
@@ -1910,5 +2119,15 @@
   modelCtrl.loadModels();
   modelCtrl.loadQuota();
   loadWorkspaces();
-  loadConversations().finally(scheduleListPoll);
+  connectNotificationStream();
+  reportPresence();
+  loadConversations()
+    .then(() => {
+      if (initialDeepLinkConvId) {
+        const targetId = initialDeepLinkConvId;
+        initialDeepLinkConvId = '';
+        openConversation(targetId, { scrollToApproval: true });
+      }
+    })
+    .finally(scheduleListPoll);
 })();

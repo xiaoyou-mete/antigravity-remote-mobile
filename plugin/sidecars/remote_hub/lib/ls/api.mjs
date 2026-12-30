@@ -170,6 +170,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
       interaction,
     });
     signals.emit('activate', cascadeId);
+    signals.emit('mobile_activity', cascadeId);
     return data;
   }
 
@@ -229,6 +230,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
           const reqBody = await body();
           if (reqBody?.workspaceFolderAbsoluteUri) rememberWorkspaceUri(reqBody.workspaceFolderAbsoluteUri);
           const { status, data } = await createConversation(reqBody);
+          if (data?.cascadeId) signals.emit('mobile_activity', data.cascadeId);
           return sendJson(res, status, data);
         }
       }
@@ -283,6 +285,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
             }
 
             signals.emit('activate', id);
+            signals.emit('mobile_activity', id);
             const result = await router.rpcForConversation('SendUserCascadeMessage', id, request, instance, false);
             if (typeof b.clientMessageId === 'string' && b.clientMessageId.length > 0) {
               messageTracker.trackPendingMessage(id, b.clientMessageId, preSendStepCount);
@@ -293,6 +296,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
         }
 
         if (rest === 'stop' && method === 'POST') {
+          signals.emit('user_cancel', id);
           return sendJson(res, 200, await router.rpcForConversation('CancelCascadeInvocation', id, { cascadeId: id }));
         }
 
@@ -537,5 +541,5 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
     }
   }
 
-  return { handleRequest, attachStream, getKnownWorkspacePaths };
+  return { handleRequest, attachStream, getKnownWorkspacePaths, listConversations, signals };
 }
