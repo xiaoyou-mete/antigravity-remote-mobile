@@ -393,6 +393,8 @@
       const files = Array.from(fileList || []);
       if (!files.length) return;
 
+      const startConvId = state.activeId || '';
+      const startDraftKey = startConvId || '__draft__';
       const existingImgs = (state.pendingAttachments || []).filter((a) => a.kind === 'image');
       let imgCount = existingImgs.length;
       let totalImgBytes = existingImgs.reduce((sum, a) => sum + (a.bytes || 0), 0);
@@ -415,10 +417,19 @@
               totalImgBytes += prepared.bytes;
               imgCount += 1;
             }
-            state.pendingAttachments.push({
+            const entry = {
               id: `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
               ...prepared,
-            });
+            };
+            if ((state.activeId || '') === startConvId) {
+              state.pendingAttachments.push(entry);
+            } else if (state.draftByConv) {
+              const prev = state.draftByConv.get(startDraftKey) || { text: '', attachments: [] };
+              state.draftByConv.set(startDraftKey, {
+                text: prev.text || '',
+                attachments: (prev.attachments || []).concat(entry),
+              });
+            }
           } catch (err) {
             showToast?.(err?.message || t('添加附件失败'));
           }

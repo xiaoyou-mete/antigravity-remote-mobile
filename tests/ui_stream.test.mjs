@@ -1800,4 +1800,208 @@ export async function runUiStreamTests() {
     assert.equal(chatStream.innerHTML.includes('class="msg-error"'), false);
     assert.equal(chatStream.innerHTML.includes('class="assistant-actions"'), false);
   });
+
+  await test('Composer drafts are isolated per conversation and preserved for unsent new drafts across switches & reloads', async () => {
+    const storage = new Map();
+    const runSession = async (existingStorage) => {
+      const elements = new Map();
+      const makeEl = (id = '', initialClasses = []) => {
+        const classes = new Set(initialClasses);
+        const listeners = new Map();
+        const attrs = new Map();
+        return {
+          id,
+          value: '',
+          textContent: '',
+          innerHTML: '',
+          scrollHeight: 44,
+          scrollTop: 0,
+          clientHeight: 400,
+          dataset: {},
+          style: {},
+          classList: {
+            add: (...cs) => cs.forEach((c) => classes.add(c)),
+            remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+            toggle: (c, force) => {
+              const on = force === undefined ? !classes.has(c) : Boolean(force);
+              if (on) classes.add(c);
+              else classes.delete(c);
+              return on;
+            },
+            contains: (c) => classes.has(c),
+          },
+          addEventListener: (ev, fn) => {
+            const list = listeners.get(ev) || [];
+            list.push(fn);
+            listeners.set(ev, list);
+          },
+          dispatch: (ev, eventObj = {}) => {
+            for (const fn of listeners.get(ev) || []) fn(eventObj);
+          },
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: (k) => attrs.get(k) || '',
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          closest: () => null,
+          focus() {},
+        };
+      };
+      const getEl = (id) => {
+        if (!elements.has(id)) elements.set(id, makeEl(id));
+        return elements.get(id);
+      };
+
+      const convList = getEl('conv-list');
+      const composerInput = getEl('composer-input');
+      const composerAttachments = getEl('composer-attachments');
+      const btnNewConv = getEl('btn-new-conv');
+      const sendForm = getEl('send-form');
+      const confirmDialog = getEl('confirm-dialog');
+
+      class MockWebSocket {
+        constructor() {
+          setImmediate(() => this.onopen?.());
+        }
+        send() {}
+        close() {}
+      }
+
+      const sandbox = {
+        URLSearchParams,
+        WebSocket: MockWebSocket,
+        window: {
+          matchMedia: () => ({ matches: false }),
+          addEventListener() {},
+        },
+        document: {
+          visibilityState: 'visible',
+          documentElement: { dataset: {}, lang: 'zh-CN', getAttribute: () => '', setAttribute() {} },
+          getElementById: getEl,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          addEventListener() {},
+        },
+        navigator: { language: 'zh-CN' },
+        localStorage: {
+          getItem: (k) => (existingStorage.has(k) ? existingStorage.get(k) : null),
+          setItem: (k, v) => existingStorage.set(k, String(v)),
+          removeItem: (k) => existingStorage.delete(k),
+        },
+        fetch: async (url, opts = {}) => {
+          const respond = (obj) => ({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(obj),
+            json: async () => obj,
+          });
+          if (url === '/api/conversations' && (opts.method || 'GET') === 'POST') {
+            return respond({ cascadeId: 'conv-created' });
+          }
+          if (url === '/api/conversations') {
+            return respond({
+              trajectorySummaries: {
+                'conv-a': { summary: '会话 A', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: '2026-12-30T10:00:00Z' },
+                'conv-b': { summary: '会话 B', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: '2026-12-30T09:00:00Z' },
+              },
+            });
+          }
+          if (url.includes('/steps')) return respond({ steps: [], offset: 0 });
+          if (url.includes('/permission')) return respond({ permissionMode: 'auto', effectivePermissionMode: 'auto' });
+          return respond({ ok: true });
+        },
+        setInterval: () => 0,
+        clearInterval() {},
+        setTimeout: () => 0,
+        clearTimeout() {},
+        location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
+      };
+
+      const scripts = [
+        '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+        '../plugin/sidecars/remote_hub/mobile/markdown.js',
+        '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+        '../plugin/sidecars/remote_hub/mobile/js/models.js',
+        '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+        '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+        '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+        '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+        '../plugin/sidecars/remote_hub/mobile/js/context.js',
+        '../plugin/sidecars/remote_hub/mobile/app.js',
+      ];
+      for (const rel of scripts) {
+        vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+      }
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+      };
+      await flush();
+      return { convList, composerInput, composerAttachments, btnNewConv, sendForm, confirmDialog, flush };
+    };
+
+    const s1 = await runSession(storage);
+    const openConv = async (sess, id) => {
+      sess.convList.dispatch('click', {
+        target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: id } } : null) },
+      });
+      await sess.flush();
+    };
+    const typeText = (sess, val) => {
+      sess.composerInput.value = val;
+      sess.composerInput.dispatch('input');
+    };
+
+    // 1. Type in conv-a -> switch to conv-b -> input must be empty (not leaked from conv-a)
+    await openConv(s1, 'conv-a');
+    typeText(s1, '会话 A 的未发送草稿');
+    await openConv(s1, 'conv-b');
+    assert.equal(s1.composerInput.value, '');
+
+    // 2. Type in conv-b -> switch back to conv-a -> conv-a draft is restored
+    typeText(s1, '会话 B 的草稿');
+    await openConv(s1, 'conv-a');
+    assert.equal(s1.composerInput.value, '会话 A 的未发送草稿');
+
+    // 3. Open new draft conversation -> input starts empty -> type unsent draft
+    s1.btnNewConv.dispatch('click');
+    await s1.flush();
+    assert.equal(s1.composerInput.value, '');
+    typeText(s1, '新建会话未发出的内容');
+
+    // 4. Switch to conv-b -> sees conv-b draft; switch back to new conversation -> new draft still there!
+    await openConv(s1, 'conv-b');
+    assert.equal(s1.composerInput.value, '会话 B 的草稿');
+    s1.btnNewConv.dispatch('click');
+    await s1.flush();
+    assert.equal(s1.composerInput.value, '新建会话未发出的内容');
+
+    // 5. Simulate page reload -> drafts for __draft__, conv-a, and conv-b persist via localStorage
+    const s2 = await runSession(storage);
+    assert.equal(s2.composerInput.value, '新建会话未发出的内容');
+    await openConv(s2, 'conv-a');
+    assert.equal(s2.composerInput.value, '会话 A 的未发送草稿');
+    await openConv(s2, 'conv-b');
+    assert.equal(s2.composerInput.value, '会话 B 的草稿');
+    s2.btnNewConv.dispatch('click');
+    await s2.flush();
+    assert.equal(s2.composerInput.value, '新建会话未发出的内容');
+
+    // 6. Send new draft -> clears __draft__, next new conversation is clean, while conv-a & conv-b keep theirs
+    s2.sendForm.dispatch('submit', { preventDefault() {} });
+    await s2.flush();
+    assert.equal(s2.composerInput.value, '');
+    s2.btnNewConv.dispatch('click');
+    await s2.flush();
+    assert.equal(s2.composerInput.value, '');
+    await openConv(s2, 'conv-a');
+    assert.equal(s2.composerInput.value, '会话 A 的未发送草稿');
+
+    // 7. Send in conv-a -> clears conv-a draft without touching conv-b
+    s2.sendForm.dispatch('submit', { preventDefault() {} });
+    await s2.flush();
+    assert.equal(s2.composerInput.value, '');
+    await openConv(s2, 'conv-b');
+    assert.equal(s2.composerInput.value, '会话 B 的草稿');
+    await openConv(s2, 'conv-a');
+    assert.equal(s2.composerInput.value, '');
+  });
 }

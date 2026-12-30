@@ -41,7 +41,9 @@
   const THEME_KEY = 'aglr_theme';
   const MODEL_KEY = 'aglr_model';
   const PERM_MODE_MAP_KEY = 'aglr_perm_mode_by_conv';
+  const COMPOSER_DRAFT_MAP_KEY = 'aglr_composer_drafts';
   const MAX_PERM_MODE_ENTRIES = 200;
+  const MAX_COMPOSER_DRAFT_ENTRIES = 100;
   const PERMISSION_OPTIONS = [
     {
       id: 'review',
@@ -287,6 +289,38 @@
     }
   }
 
+  function loadComposerDraftMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_MAP_KEY) || '{}');
+      const map = new Map();
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (k && typeof v === 'string' && v.length > 0) {
+            map.set(k, { text: v, attachments: [] });
+          }
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  function saveComposerDraftMap(map) {
+    try {
+      const textEntries = [];
+      for (const [k, v] of map.entries()) {
+        if (k && v && typeof v.text === 'string' && v.text.length > 0) {
+          textEntries.push([k, v.text]);
+        }
+      }
+      const trimmed = textEntries.slice(-MAX_COMPOSER_DRAFT_ENTRIES);
+      localStorage.setItem(COMPOSER_DRAFT_MAP_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   const state = {
     conversations: [],
     workspaces: [],
@@ -313,6 +347,8 @@
     contextMenuView: 'root',
     pendingAttachments: [],
     processingAttachments: false,
+    draftByConv: loadComposerDraftMap(),
+    restoringDraft: false,
     filter: 'all',
     search: '',
     collapsedGroups: loadCollapsedGroups(),
@@ -684,6 +720,66 @@
     }
   }
 
+  function getComposerDraftKey(convId = state.activeId) {
+    return convId || '__draft__';
+  }
+
+  function resizeComposerInput(input) {
+    if (!input || !input.style) return;
+    input.style.height = 'auto';
+    if (input.value) {
+      input.style.height = `${Math.min(140, input.scrollHeight || 0)}px`;
+    }
+  }
+
+  function saveCurrentComposerDraft(convId = state.activeId) {
+    if (state.restoringDraft) return;
+    const key = getComposerDraftKey(convId);
+    const input = $('composer-input');
+    const text = input ? String(input.value || '') : '';
+    const attachments = Array.isArray(state.pendingAttachments) ? state.pendingAttachments.slice() : [];
+    const prev = state.draftByConv.get(key);
+    const prevText = prev?.text || '';
+    if (text.length > 0 || attachments.length > 0) {
+      state.draftByConv.set(key, { text, attachments });
+    } else {
+      state.draftByConv.delete(key);
+    }
+    if (text !== prevText) {
+      saveComposerDraftMap(state.draftByConv);
+    }
+  }
+
+  function clearComposerDraft(convId = state.activeId) {
+    const key = getComposerDraftKey(convId);
+    const prev = state.draftByConv.get(key);
+    state.draftByConv.delete(key);
+    if (prev?.text) {
+      saveComposerDraftMap(state.draftByConv);
+    }
+  }
+
+  function restoreComposerDraft(convId = state.activeId) {
+    const key = getComposerDraftKey(convId);
+    const saved = state.draftByConv.get(key);
+    const nextText = typeof saved?.text === 'string' ? saved.text : '';
+    const nextAttachments = Array.isArray(saved?.attachments) ? saved.attachments.slice() : [];
+
+    state.restoringDraft = true;
+    try {
+      const input = $('composer-input');
+      if (input) {
+        input.value = nextText;
+        resizeComposerInput(input);
+      }
+      state.pendingAttachments = nextAttachments;
+      ctxCtrl.renderAttachments();
+      syncComposerActionState();
+    } finally {
+      state.restoringDraft = false;
+    }
+  }
+
   function getPermissionConvKey() {
     return state.activeId || '__draft__';
   }
@@ -949,7 +1045,10 @@
     $,
     esc,
     showToast,
-    onAttachmentsChanged: syncComposerActionState,
+    onAttachmentsChanged: () => {
+      syncComposerActionState();
+      if (!state.restoringDraft) saveCurrentComposerDraft();
+    },
     closeOtherPopovers: () => {
       modelCtrl.closeModelPopover();
       closePermissionPopover();
@@ -1064,6 +1163,7 @@
   }
 
   async function openConversation(cascadeId, { scrollToApproval = false } = {}) {
+    saveCurrentComposerDraft();
     state.gen += 1;
     const gen = state.gen;
     closeWs();
@@ -1071,6 +1171,7 @@
     closePermissionPopover();
 
     state.activeId = cascadeId;
+    restoreComposerDraft(cascadeId);
     const hit = state.conversations.find((c) => c.id === cascadeId);
     state.activeSummary = hit?.summary || null;
     if (!state.permissionPendingByConv.has(cascadeId)) {
@@ -1311,11 +1412,13 @@
 
     const optimisticId = globalThis.crypto?.randomUUID?.() || `opt-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const wasDraft = !state.activeId;
+    const draftKey = getComposerDraftKey();
     const permMode = getActivePermissionMode();
     const fileAccessGranted = permMode === 'turbo';
     const wsUri = state.selectedWorkspaceUri || $('new-conv-workspace')?.value || undefined;
     input.value = '';
     input.style.height = 'auto';
+    clearComposerDraft(draftKey);
     ctxCtrl.clearAttachments();
     wsPickerCtrl.close();
     closePermissionPopover();
@@ -1536,8 +1639,8 @@
         const input = $('composer-input');
         if (input) {
           input.value = draftText;
-          input.style.height = 'auto';
-          input.style.height = `${Math.min(140, input.scrollHeight || 0)}px`;
+          resizeComposerInput(input);
+          saveCurrentComposerDraft(activeId);
           syncComposerActionState();
           input.focus?.();
         }
@@ -1670,6 +1773,7 @@
   }
 
   function startNewDraftConversation(workspaceUri = '', workspaceName = '') {
+    saveCurrentComposerDraft();
     state.gen += 1;
     closeWs();
     modelCtrl.closeModelPopover();
@@ -1678,6 +1782,7 @@
 
     state.activeId = '';
     state.activeSummary = null;
+    restoreComposerDraft('__draft__');
     state.permissionLoadingConvId = '';
     if (state.permissionModeByConv.delete('__draft__')) {
       savePermissionModeMap(state.permissionModeByConv);
@@ -1854,11 +1959,13 @@
         await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (state.unreadIds.delete(id)) saveUnreadSet(state.unreadIds);
         if (state.seenById.delete(id)) saveSeenMap(state.seenById);
+        clearComposerDraft(id);
         state.prevStatusById.delete(id);
         if (state.activeId === id) {
           closeWs();
           state.activeId = '';
           state.activeSummary = null;
+          restoreComposerDraft('__draft__');
           $('chat-stream')?.classList.add('hidden');
           $('draft-canvas')?.classList.remove('hidden');
           $('view-app').classList.remove('in-chat');
@@ -1876,6 +1983,7 @@
   });
 
   $('btn-back')?.addEventListener('click', () => {
+    saveCurrentComposerDraft();
     $('view-app').classList.remove('in-chat');
     renderConversationList();
     updateBackButtonBadge();
@@ -2255,8 +2363,8 @@
 
   const compInput = $('composer-input');
   compInput?.addEventListener('input', () => {
-    compInput.style.height = 'auto';
-    compInput.style.height = `${Math.min(140, compInput.scrollHeight)}px`;
+    resizeComposerInput(compInput);
+    saveCurrentComposerDraft();
     syncComposerActionState();
   });
   compInput?.addEventListener('paste', (e) => {
@@ -2504,6 +2612,7 @@
   }
 
   // Boot
+  restoreComposerDraft('__draft__');
   syncComposerActionState();
   syncPermissionTrigger();
   ensureSessionBackup();
