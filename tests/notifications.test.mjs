@@ -140,6 +140,28 @@ export async function runNotificationTests() {
       ]).kind,
       'task_error'
     );
+    assert.equal(
+      extractOutcomeFromSteps([
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          errorMessage: { shouldShowUser: false, error: { userErrorMessage: 'API error (attempt 1): timeout' } },
+        },
+      ]).kind,
+      'task_completed'
+    );
+    assert.equal(
+      extractOutcomeFromSteps([
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          errorMessage: { error: { userErrorMessage: 'API error (attempt 1): timeout' } },
+        },
+        {
+          type: 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT',
+          invokeSubagent: { subagents: [{ role: 'Browser', typeName: 'browser' }] },
+        },
+      ]).kind,
+      'task_completed'
+    );
   });
 
   await test('NotificationManager multi-level routing: Level 1 silent, Level 2 SSE banner, Level 3 webhook + grace cancel + EventWatcher', async () => {

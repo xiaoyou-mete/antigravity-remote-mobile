@@ -26,7 +26,12 @@
 
   function getConversationIndicator(id, summary, unreadIds = null) {
     if (isWaitingSummary(summary)) return 'waiting';
-    if (summary?.status === 'CASCADE_RUN_STATUS_RUNNING') return 'running';
+    if (
+      summary?.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+      (Array.isArray(summary?.activeSubagents) && summary.activeSubagents.length > 0)
+    ) {
+      return 'running';
+    }
     if (unreadIds && typeof unreadIds.has === 'function' && unreadIds.has(id)) return 'unread';
     return 'idle';
   }

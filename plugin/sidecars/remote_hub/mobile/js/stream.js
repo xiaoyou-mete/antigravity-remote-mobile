@@ -248,11 +248,12 @@
       const st = it.step?.status || '';
       const isAct = ACTIVE_STEP_STATUSES.has(st) || st === 'CORTEX_STEP_STATUS_WAITING';
       const badge = isAct ? `<span class="step-mini-badge run">${esc(t('运行中'))}</span>` : '';
+      const rowIc = it.subagent.isBrowser ? SVG_ICONS.globe : SVG_ICONS.subagent;
 
       if (!hasPrompt) {
         return `
           <div class="step-timeline-item">
-            <span class="step-row-ic">${SVG_ICONS.subagent}</span>
+            <span class="step-row-ic">${rowIc}</span>
             <span class="step-row-verb">${esc(it.subagent.title)}</span>
             ${badge}
           </div>`;
@@ -274,7 +275,7 @@
       return `
         <details class="step-cmd-details" data-detail-key="${esc(subKey)}"${isOpen ? ' open' : ''}>
           <summary class="step-timeline-item clickable">
-            <span class="step-row-ic">${SVG_ICONS.subagent}</span>
+            <span class="step-row-ic">${rowIc}</span>
             <span class="step-row-verb">${esc(it.subagent.title)}</span>
             ${badge}
             <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
@@ -314,7 +315,7 @@
 
       if (block.items.length === 1 && block.items[0].kind === 'thought' && !block.checklistSteps.length) {
         return `
-          <details class="thought-disclosure" data-detail-key="${esc(grpKey)}"${isOpen ? ' open' : ''}>
+          <details class="thought-disclosure${block.isActive ? ' is-active' : ''}" data-detail-key="${esc(grpKey)}"${isOpen ? ' open' : ''}>
             <summary class="thought-summary">
               <span class="card-chevron">${SVG_ICONS.chevron}</span>
               <span class="thought-label">${esc(block.primary)}</span>
@@ -359,6 +360,27 @@
               <code class="step-row-target">${esc(it.fileName)}</code>
               ${stat}
             </div>`);
+        } else if (it.kind === 'error_trace') {
+          const errKey = `gerr-${it.absIdx}`;
+          const errOpen = state.expandedKeys.has(errKey);
+          const preview = String(it.text || '').split('\n')[0].slice(0, 72);
+          const detailLines = [
+            it.text || '',
+            it.code ? `Code: ${it.code}` : '',
+            it.detail || '',
+            it.errorId ? `Error ID: ${it.errorId}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          parts.push(`
+            <details class="step-cmd-details" data-detail-key="${esc(errKey)}"${errOpen ? ' open' : ''}>
+              <summary class="step-timeline-item clickable">
+                <span class="step-row-ic warn">${SVG_ICONS.warnTriangle}</span>
+                <span class="step-note-preview">${esc(preview || t('临时错误（已重试）'))}</span>
+                <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
+              </summary>
+              <div class="step-cmd-panel"><pre class="step-cmd-out">${esc(detailLines)}</pre></div>
+            </details>`);
         } else if (it.kind === 'note') {
           const noteKey = `gnote-${it.absIdx}`;
           const noteOpen = state.expandedKeys.has(noteKey);
@@ -491,6 +513,15 @@
         `<button type="button" class="msg-icon-action${rating === 'down' ? ' active-down' : ''}" data-feedback-dir="down" data-abs-idx="${block.absIdx}"${msgIdAttr} title="${esc(t('点踩'))}" aria-label="${esc(t('点踩'))}" aria-pressed="${rating === 'down' ? 'true' : 'false'}">${SVG_ICONS.thumbDown}</button>` +
         `</div>`
       );
+    }
+
+    function renderBrowserNoticeBlock(block) {
+      const label = t('已启动 {role}', { role: block.role || t('浏览器任务') });
+      return `
+        <div class="browser-launch-row${block.isActive ? ' is-active' : ''}">
+          <span class="browser-launch-ic">${SVG_ICONS.globe}</span>
+          <span class="browser-launch-text">${esc(label)}</span>
+        </div>`;
     }
 
     function renderAssistantBlock(block) {
@@ -697,10 +728,19 @@
 
       const running = isConversationRunning();
       const trajId = currentTrajId();
-      const { blocks, activeFocus } = buildStreamBlocks(state.steps, state.baseOffset, {
+      const activeSubagents =
+        state.wsConnected && state.wsStatusKnown
+          ? Array.isArray(state.wsActiveSubagents)
+            ? state.wsActiveSubagents
+            : []
+          : Array.isArray(state.activeSummary?.activeSubagents)
+            ? state.activeSummary.activeSubagents
+            : [];
+      const { blocks, activeFocus, activeSubagentStatus } = buildStreamBlocks(state.steps, state.baseOffset, {
         running,
         respondedKeys: state.respondedKeys,
         trajectoryId: trajId,
+        activeSubagents,
       });
       const descriptors = [];
 
@@ -765,7 +805,7 @@
           const itemsSig = b.items
             .map(
               (it) =>
-                `${it.kind}:${it.absIdx}:${it.verb || ''}:${it.primary || it.command || it.fileName || ''}:${it.exitCode ?? ''}:${it.isRunning ? 1 : 0}:${(it.output || it.thinking || it.body || '').length}`
+                `${it.kind}:${it.absIdx}:${it.verb || ''}:${it.primary || it.command || it.fileName || it.text || ''}:${it.exitCode ?? ''}:${it.isRunning ? 1 : 0}:${(it.output || it.thinking || it.body || it.detail || '').length}`
             )
             .join('|');
           const chkSig = b.checklistSteps.map((s) => `${s.status}:${s.title}`).join('|');
@@ -773,6 +813,12 @@
             key: b.key,
             sig: `${hashSig(itemsSig)}:${hashSig(chkSig)}:${b.primary}:${b.badge}:${b.isActive ? 1 : 0}`,
             html: renderWorkGroupBlock(b),
+          });
+        } else if (b.kind === 'browser_notice') {
+          descriptors.push({
+            key: b.key,
+            sig: `${b.role}:${b.isActive ? 1 : 0}`,
+            html: renderBrowserNoticeBlock(b),
           });
         } else if (b.kind === 'command') {
           const k = approvalKey(b.step, b.absIdx, trajId);
@@ -813,18 +859,46 @@
         });
       }
 
-      if (running || state.optimisticMsgs.some((m) => m.status === 'sending')) {
-        const showFocus = Boolean(activeFocus && !isStreamingBody);
-        const statusText = hasWaitingApproval ? 'Waiting for approval' : 'Working';
-        descriptors.push({
-          key: 'stream-working',
-          sig: `${statusText}:${showFocus ? activeFocus : ''}`,
-          html:
-            `<div class="stream-working${hasWaitingApproval ? ' is-waiting' : ''}" role="status">` +
-            `<span class="${hasWaitingApproval ? 'working-wait-text' : 'working-shimmer'}">${esc(statusText)}</span>` +
-            (showFocus ? `<span class="working-focus">· ${esc(activeFocus)}</span>` : '') +
-            `</div>`,
-        });
+      const lastBlock = blocks.length ? blocks[blocks.length - 1] : null;
+      const hasSendingOptimistic = state.optimisticMsgs.some((m) => m.status === 'sending');
+      const isEffectivelyRunning = Boolean(running || activeSubagentStatus);
+      const tailWorkGroupCoversWorking = Boolean(
+        !hasWaitingApproval &&
+          !hasSendingOptimistic &&
+          !activeSubagentStatus &&
+          lastBlock &&
+          lastBlock.kind === 'work_group' &&
+          lastBlock.isActive
+      );
+
+      if ((isEffectivelyRunning || hasSendingOptimistic) && !tailWorkGroupCoversWorking) {
+        if (activeSubagentStatus && !hasWaitingApproval) {
+          const statusLabel = activeSubagentStatus.isBrowser ? t('正在使用浏览器') : t('子代理运行中');
+          const detail = activeSubagentStatus.role || activeSubagentStatus.title || '';
+          const statusIcon = activeSubagentStatus.isBrowser ? SVG_ICONS.globe : SVG_ICONS.subagent;
+          descriptors.push({
+            key: 'stream-working',
+            sig: `subagent:${activeSubagentStatus.isBrowser ? 1 : 0}:${statusLabel}:${detail}`,
+            html:
+              `<div class="stream-working is-subagent" role="status">` +
+              `<span class="working-ic svg-ic">${statusIcon}</span>` +
+              `<span class="working-shimmer">${esc(statusLabel)}</span>` +
+              (detail ? `<span class="working-focus">· ${esc(detail)}</span>` : '') +
+              `</div>`,
+          });
+        } else {
+          const showFocus = Boolean(activeFocus && !isStreamingBody);
+          const statusText = hasWaitingApproval ? 'Waiting for approval' : 'Working';
+          descriptors.push({
+            key: 'stream-working',
+            sig: `${statusText}:${showFocus ? activeFocus : ''}`,
+            html:
+              `<div class="stream-working${hasWaitingApproval ? ' is-waiting' : ''}" role="status">` +
+              `<span class="${hasWaitingApproval ? 'working-wait-text' : 'working-shimmer'}">${esc(statusText)}</span>` +
+              (showFocus ? `<span class="working-focus">· ${esc(activeFocus)}</span>` : '') +
+              `</div>`,
+          });
+        }
       }
 
       if (!descriptors.length) {

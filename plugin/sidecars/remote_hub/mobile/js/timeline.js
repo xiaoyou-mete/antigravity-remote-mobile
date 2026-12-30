@@ -21,7 +21,13 @@
     return String(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
   };
 
-  const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message']);
+  const SUBAGENT_TOOL_NAMES = new Set([
+    'invoke_subagent',
+    'define_subagent',
+    'manage_subagents',
+    'send_message',
+    'browser_subagent',
+  ]);
   const ACTIVE_STEP_STATUSES = new Set([
     'CORTEX_STEP_STATUS_GENERATING',
     'CORTEX_STEP_STATUS_RUNNING',
@@ -131,41 +137,63 @@
 
   function extractSubagentData(step, fallbackToolCall) {
     const type = step.type || '';
-    const isNative = type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' || type === 'CORTEX_STEP_TYPE_SUBAGENT';
+    const isBrowserStep = type === 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT' || Boolean(step.browserSubagent);
+    const isNative = isBrowserStep || type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' || type === 'CORTEX_STEP_TYPE_SUBAGENT';
     const tc = step.metadata?.toolCall || fallbackToolCall;
-    const toolName = isNative ? tc?.name || 'invoke_subagent' : tc?.name || '';
-    if (!SUBAGENT_TOOL_NAMES.has(toolName)) return null;
+    const toolName = isBrowserStep
+      ? tc?.name || 'browser_subagent'
+      : isNative
+        ? tc?.name || 'invoke_subagent'
+        : tc?.name || '';
+    if (!isBrowserStep && !SUBAGENT_TOOL_NAMES.has(toolName)) return null;
 
     const args = parseToolArgsJson(tc?.argumentsJson) || step.generic?.args || {};
     const items = [];
 
-    if (toolName === 'invoke_subagent') {
+    if (isBrowserStep || toolName === 'browser_subagent') {
+      const bs = step.browserSubagent && typeof step.browserSubagent === 'object' ? step.browserSubagent : {};
+      const role = String(
+        bs.taskName || bs.title || step.metadata?.toolSummary || args.TaskName || args.Role || args.role || t('浏览器任务')
+      ).trim();
+      const prompt = String(bs.task || bs.prompt || args.Task || args.Prompt || args.prompt || '').trim();
+      items.push({ role, typeName: 'browser', model: '', prompt, isBrowser: true });
+    } else if (toolName === 'invoke_subagent') {
       const nativeSpecs = Array.isArray(step.invokeSubagent?.subagents) ? step.invokeSubagent.subagents : [];
       if (nativeSpecs.length) {
         for (const s of nativeSpecs) {
+          const typeName = String(s.typeName || 'subagent').trim();
           items.push({
             role: String(s.role || 'Subagent').trim(),
-            typeName: String(s.typeName || 'subagent').trim(),
+            typeName,
             model: String(s.model || s.modelTier || '').trim(),
             prompt: String(s.initialPrompt || '').trim(),
+            isBrowser: Boolean(s.isBrowserSubagent === true || /browser/i.test(typeName)),
           });
         }
       } else {
         const argList = Array.isArray(args.Subagents || args.subagents) ? args.Subagents || args.subagents : [];
         if (argList.length) {
           for (const s of argList) {
+            const typeName = String(s.TypeName || s.typeName || s.Name || 'subagent').trim();
             items.push({
               role: String(s.Role || s.role || 'Subagent').trim(),
-              typeName: String(s.TypeName || s.typeName || s.Name || 'subagent').trim(),
+              typeName,
               model: String(s.Model || s.model || '').trim(),
               prompt: String(s.Prompt || s.prompt || s.InitialPrompt || '').trim(),
+              isBrowser: Boolean(s.isBrowserSubagent === true || /browser/i.test(typeName)),
             });
           }
         } else {
           const role = String(step.invokeSubagent?.subagentName || args.Role || args.role || 'Subagent').trim();
           const typeName = String(args.TypeName || args.typeName || 'subagent').trim();
           const prompt = String(step.invokeSubagent?.prompt || args.Prompt || args.prompt || '').trim();
-          items.push({ role, typeName, model: String(args.Model || '').trim(), prompt });
+          items.push({
+            role,
+            typeName,
+            model: String(args.Model || '').trim(),
+            prompt,
+            isBrowser: Boolean(/browser/i.test(typeName)),
+          });
         }
       }
     } else if (toolName === 'send_message') {
@@ -174,6 +202,7 @@
         typeName: 'message',
         model: '',
         prompt: String(args.Message || args.message || '').trim(),
+        isBrowser: false,
       });
     } else if (toolName === 'define_subagent') {
       items.push({
@@ -181,6 +210,7 @@
         typeName: 'define',
         model: '',
         prompt: String(args.Description || args.description || '').trim(),
+        isBrowser: false,
       });
     } else {
       items.push({
@@ -188,22 +218,26 @@
         typeName: 'manage',
         model: '',
         prompt: '',
+        isBrowser: false,
       });
     }
 
+    const isBrowser = Boolean(isBrowserStep || toolName === 'browser_subagent' || items.some((s) => s.isBrowser));
     const title =
       step.metadata?.toolSummary ||
-      (toolName === 'invoke_subagent'
-        ? items.length > 1
-          ? t('调用 {count} 个子代理', { count: items.length })
-          : t('子代理 · {role}', { role: items[0]?.role || 'Subagent' })
-        : toolName === 'send_message'
-          ? t('消息 · {role}', { role: items[0]?.role || 'Subagent' })
-          : toolName === 'define_subagent'
-            ? t('定义子代理 · {role}', { role: items[0]?.role || '' })
-            : t('管理子代理'));
+      (isBrowserStep || toolName === 'browser_subagent'
+        ? t('浏览器 · {role}', { role: items[0]?.role || t('浏览器任务') })
+        : toolName === 'invoke_subagent'
+          ? items.length > 1
+            ? t('调用 {count} 个子代理', { count: items.length })
+            : t('子代理 · {role}', { role: items[0]?.role || 'Subagent' })
+          : toolName === 'send_message'
+            ? t('消息 · {role}', { role: items[0]?.role || 'Subagent' })
+            : toolName === 'define_subagent'
+              ? t('定义子代理 · {role}', { role: items[0]?.role || '' })
+              : t('管理子代理'));
 
-    return { toolName, title, action: step.metadata?.toolAction || '', items };
+    return { toolName, title, action: step.metadata?.toolAction || '', items, isBrowser };
   }
 
   function detectBase64ImageMime(base64, fallbackMime = 'image/jpeg') {
@@ -511,10 +545,41 @@
     return { text, code, detail, errorId };
   }
 
+  function isHiddenErrorStep(step) {
+    const em = step?.errorMessage;
+    if (!em || typeof em !== 'object') return false;
+    if (em.shouldShowUser === false || em.hidden === true) return true;
+    const inner = em.error && typeof em.error === 'object' ? em.error : null;
+    if (inner?.shouldShowUser === false) return true;
+    return false;
+  }
+
+  function isRetriableErrorInfo(step, errInfo) {
+    const em = step?.errorMessage;
+    const inner = em?.error && typeof em.error === 'object' ? em.error : null;
+    if (
+      em?.isRetriable === true ||
+      em?.retriable === true ||
+      inner?.isRetriable === true ||
+      inner?.retriable === true
+    ) {
+      return true;
+    }
+    const txt = `${errInfo?.text || ''}\n${errInfo?.detail || ''}`;
+    if (/\bAPI error\s*\(attempt\s+\d+\)/i.test(txt)) return true;
+    if (
+      /\b(?:attempt\s+\d+|retrying)\b/i.test(txt) &&
+      /(?:timeout|deadline|reset|unavailable|overloaded|stream|connection|rate\s*limit|eof)/i.test(txt)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function buildStreamBlocks(
     steps,
     baseOffset = 0,
-    { running = false, respondedKeys = new Set(), trajectoryId = '' } = {}
+    { running = false, respondedKeys = new Set(), trajectoryId = '', activeSubagents = [] } = {}
   ) {
     const list = Array.isArray(steps) ? steps : [];
     const cmdOutputs = new Map();
@@ -546,6 +611,9 @@
           waitingApprovals: [],
           fileChangesMap: new Map(),
           errors: [],
+          browserLaunches: [],
+          lastLaunchedSubagent: null,
+          activeSubagentStep: null,
           firstTs: null,
           lastTs: null,
         };
@@ -578,6 +646,21 @@
         });
       }
       turn.latestAssistant = null;
+    };
+
+    const demotePreviousErrorsToWork = (turn) => {
+      if (!turn.errors.length) return;
+      for (const err of turn.errors) {
+        turn.workItems.push({
+          kind: 'error_trace',
+          absIdx: err.absIdx,
+          text: err.text,
+          code: err.code || '',
+          detail: err.detail || '',
+          errorId: err.errorId || '',
+        });
+      }
+      turn.errors.length = 0;
     };
 
     const pendingInvokeCalls = [];
@@ -655,7 +738,10 @@
       } else if (step.metadata?.toolCall?.name) {
         const tcName = step.metadata.toolCall.name;
         const tcArgs = parseToolArgsJson(step.metadata.toolCall.argumentsJson) || step.generic?.args;
-        if (recordMetaToolCall(tcName, tcArgs)) continue;
+        if (recordMetaToolCall(tcName, tcArgs)) {
+          demotePreviousErrorsToWork(turn);
+          continue;
+        }
       }
 
       const aKey = approvalKey(step, absIdx, trajectoryId);
@@ -663,6 +749,7 @@
 
       const fpr = getFilePermissionRequest(step);
       if (fpr) {
+        demotePreviousErrorsToWork(turn);
         if (isWaitingApproval) {
           turn.waitingApprovals.push({ kind: 'file_perm', key: `fperm-${absIdx}`, absIdx, step, fpr });
         } else {
@@ -680,6 +767,7 @@
 
       const perm = getPermissionRequest(step);
       if (perm && !(type === 'CORTEX_STEP_TYPE_RUN_COMMAND' && step.runCommand)) {
+        demotePreviousErrorsToWork(turn);
         if (isWaitingApproval) {
           turn.waitingApprovals.push({ kind: 'gen_perm', key: `gperm-${absIdx}`, absIdx, step, perm });
         } else {
@@ -697,6 +785,7 @@
 
       const ask = getAskQuestionRequest(step);
       if (ask && (type === 'CORTEX_STEP_TYPE_ASK_QUESTION' || step.requestedInteraction?.askQuestion)) {
+        demotePreviousErrorsToWork(turn);
         if (isWaitingApproval) {
           turn.waitingApprovals.push({ kind: 'ask_question', key: `ask-${absIdx}`, absIdx, step, ask });
         } else {
@@ -712,19 +801,46 @@
         continue;
       }
 
-      const isNativeSub = type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' || type === 'CORTEX_STEP_TYPE_SUBAGENT';
+      const isBrowserStep = type === 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT' || Boolean(step.browserSubagent);
+      const isNativeSub =
+        isBrowserStep || type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' || type === 'CORTEX_STEP_TYPE_SUBAGENT';
       const tcName = step.metadata?.toolCall?.name || '';
       if (isNativeSub || SUBAGENT_TOOL_NAMES.has(tcName)) {
-        const fallback = isNativeSub ? pendingInvokeCalls.shift() : undefined;
+        const fallback = isNativeSub && !isBrowserStep ? pendingInvokeCalls.shift() : undefined;
         if (!isNativeSub && tcName === 'invoke_subagent') pendingInvokeCalls.shift();
         const subagent = extractSubagentData(step, fallback);
         if (subagent) {
+          demotePreviousErrorsToWork(turn);
           turn.workItems.push({ kind: 'subagent', absIdx, step, subagent });
+          const primaryItem = subagent.items[0] || null;
+          const isAct = ACTIVE_STEP_STATUSES.has(step.status || '');
+          if (subagent.toolName === 'invoke_subagent' || isBrowserStep || subagent.toolName === 'browser_subagent') {
+            turn.lastLaunchedSubagent = {
+              absIdx,
+              role: primaryItem?.role || subagent.title || '',
+              isBrowser: Boolean(subagent.isBrowser),
+            };
+          }
+          if (subagent.isBrowser) {
+            const bRole = primaryItem?.role || t('浏览器任务');
+            const existingIdx = turn.browserLaunches.findIndex((b) => b.role === bRole);
+            const launchEntry = { absIdx, role: bRole, isActive: isAct };
+            if (existingIdx >= 0) turn.browserLaunches[existingIdx] = launchEntry;
+            else turn.browserLaunches.push(launchEntry);
+          }
+          if (isAct) {
+            turn.activeSubagentStep = {
+              isBrowser: Boolean(subagent.isBrowser),
+              role: primaryItem?.role || subagent.title || '',
+              title: subagent.title || '',
+            };
+          }
           continue;
         }
       }
 
       if (type === 'CORTEX_STEP_TYPE_RUN_COMMAND' && step.runCommand) {
+        demotePreviousErrorsToWork(turn);
         const cmd = step.runCommand;
         const cmdText = cmd.proposedCommandLine || cmd.commandLine || cmd.command || '';
         const stitched = cmd.commandId ? cmdOutputs.get(cmd.commandId) || '' : '';
@@ -751,6 +867,7 @@
       const editToolName = step.metadata?.toolCall?.name || step.generic?.toolName || step.generic?.name || '';
       const isGenericEditStep = FILE_EDIT_TOOL_NAMES.has(editToolName);
       if (isCodeActionStep || isGenericEditStep) {
+        demotePreviousErrorsToWork(turn);
         const correlated = consumeEditToolCall(step);
         const fc = extractFileChangeFromStep(step, correlated);
         if (fc) {
@@ -809,6 +926,11 @@
 
       if (type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
         const { body, thinking, duration, isGenerating } = extractPlannerContent(step, isLastVisible && running);
+        const hasToolCalls =
+          Array.isArray(step.plannerResponse?.toolCalls) && step.plannerResponse.toolCalls.length > 0;
+        if ((thinking && thinking.trim()) || (body && body.trim()) || hasToolCalls) {
+          demotePreviousErrorsToWork(turn);
+        }
         if (thinking && thinking.trim()) {
           turn.workItems.push({
             kind: 'thought',
@@ -837,20 +959,33 @@
           stepIndex: src.stepIndex,
         });
         if (errInfo?.text) {
-          turn.errors.push({
-            kind: 'error',
-            key: `err-${absIdx}`,
-            absIdx,
-            text: errInfo.text,
-            code: errInfo.code || '',
-            detail: errInfo.detail || '',
-            errorId: errInfo.errorId || '',
-          });
+          if (isHiddenErrorStep(step)) {
+            turn.workItems.push({
+              kind: 'error_trace',
+              absIdx,
+              text: errInfo.text,
+              code: errInfo.code || '',
+              detail: errInfo.detail || '',
+              errorId: errInfo.errorId || '',
+            });
+          } else {
+            turn.errors.push({
+              kind: 'error',
+              key: `err-${absIdx}`,
+              absIdx,
+              text: errInfo.text,
+              code: errInfo.code || '',
+              detail: errInfo.detail || '',
+              errorId: errInfo.errorId || '',
+              retriable: isRetriableErrorInfo(step, errInfo),
+            });
+          }
         }
         continue;
       }
 
       if (type === 'CORTEX_STEP_TYPE_VIEW_FILE' && step.viewFile) {
+        demotePreviousErrorsToWork(turn);
         const vf = step.viewFile;
         const range = vf.startLine && vf.endLine ? `L${vf.startLine}-${vf.endLine}` : '';
         turn.workItems.push({
@@ -865,6 +1000,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_VIEW_FILE_OUTLINE' && step.viewFileOutline) {
+        demotePreviousErrorsToWork(turn);
         turn.workItems.push({
           kind: 'activity',
           absIdx,
@@ -877,6 +1013,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_VIEW_CODE_ITEM' && step.viewCodeItem) {
+        demotePreviousErrorsToWork(turn);
         const vci = step.viewCodeItem;
         const nodes = Array.isArray(vci.nodePaths) && vci.nodePaths.length ? vci.nodePaths.join(', ') : '';
         turn.workItems.push({
@@ -891,6 +1028,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_GREP_SEARCH' && step.grepSearch) {
+        demotePreviousErrorsToWork(turn);
         const gs = step.grepSearch;
         const cnt = Array.isArray(gs.results) ? gs.results.length : 0;
         const scope = gs.searchPathUri ? baseName(gs.searchPathUri) : '';
@@ -906,6 +1044,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_LIST_DIRECTORY' && step.listDirectory) {
+        demotePreviousErrorsToWork(turn);
         const ld = step.listDirectory;
         const cnt = Array.isArray(ld.results) ? ld.results.length : 0;
         turn.workItems.push({
@@ -920,6 +1059,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_FIND' && step.find) {
+        demotePreviousErrorsToWork(turn);
         const cnt = Array.isArray(step.find.results) ? step.find.results.length : 0;
         turn.workItems.push({
           kind: 'activity',
@@ -933,6 +1073,7 @@
       }
 
       if (type === 'CORTEX_STEP_TYPE_SEND_COMMAND_INPUT' && step.sendCommandInput?.terminate) {
+        demotePreviousErrorsToWork(turn);
         turn.workItems.push({
           kind: 'activity',
           absIdx,
@@ -958,6 +1099,7 @@
           (typeof step.generic?.args?.toolSummary === 'string' ? step.generic.args.toolSummary : '');
         const tool = step.metadata?.toolCall?.name || '';
         if (summary || (tool && tool !== 'update_focus' && tool !== 'update_steps')) {
+          demotePreviousErrorsToWork(turn);
           const isWeb = type === 'CORTEX_STEP_TYPE_SEARCH_WEB' || tool === 'search_web';
           turn.workItems.push({
             kind: 'activity',
@@ -973,11 +1115,54 @@
 
     const blocks = [];
     let activeFocus = '';
+    let activeSubagentStatus = null;
+    const externalSubagents = Array.isArray(activeSubagents) ? activeSubagents : [];
 
     for (let ti = 0; ti < turns.length; ti++) {
       const turn = turns[ti];
-      const isActiveTurn = Boolean(running && ti === turns.length - 1);
+      const isLastTurn = ti === turns.length - 1;
+
+      let turnActiveSubagent = null;
+      if (isLastTurn) {
+        if (externalSubagents.length > 0) {
+          const picked = externalSubagents.find((s) => s?.isBrowser) || externalSubagents[0];
+          const lastBrowser = turn.browserLaunches.length ? turn.browserLaunches[turn.browserLaunches.length - 1] : null;
+          const inferredBrowser = Boolean(
+            picked?.isBrowser || turn.lastLaunchedSubagent?.isBrowser || Boolean(lastBrowser)
+          );
+          const role =
+            String(picked?.role || picked?.title || '').trim() ||
+            (inferredBrowser ? lastBrowser?.role || turn.lastLaunchedSubagent?.role || '' : turn.lastLaunchedSubagent?.role || '');
+          turnActiveSubagent = {
+            isBrowser: inferredBrowser,
+            role,
+            title: String(picked?.title || role || '').trim(),
+          };
+        } else if (turn.activeSubagentStep) {
+          turnActiveSubagent = turn.activeSubagentStep;
+        }
+      }
+
+      const isActiveTurn = Boolean((running || turnActiveSubagent) && isLastTurn);
       if (isActiveTurn && turn.focus) activeFocus = turn.focus;
+      if (isActiveTurn && turnActiveSubagent) activeSubagentStatus = turnActiveSubagent;
+
+      // Suppress in-flight retriable errors (e.g. "API error (attempt 1): stream idle timeout") while actively running
+      const visibleErrors = [];
+      for (const err of turn.errors) {
+        if (err.retriable && isActiveTurn) {
+          turn.workItems.push({
+            kind: 'error_trace',
+            absIdx: err.absIdx,
+            text: err.text,
+            code: err.code || '',
+            detail: err.detail || '',
+            errorId: err.errorId || '',
+          });
+        } else {
+          visibleErrors.push(err);
+        }
+      }
 
       turn.hasVisibleBody = Boolean(turn.latestAssistant?.body?.trim());
       turn.elapsedLabel =
@@ -988,7 +1173,8 @@
       if (turn.userBlock) blocks.push(turn.userBlock);
 
       if (turn.workItems.length > 0 || turn.checklistSteps.length > 0) {
-        const titleInfo = summarizeWorkGroupTitle(turn, isActiveTurn);
+        const isWorkGroupActive = Boolean(isActiveTurn && !(turnActiveSubagent && turn.hasVisibleBody));
+        const titleInfo = summarizeWorkGroupTitle(turn, isWorkGroupActive);
         blocks.push({
           kind: 'work_group',
           key: `work-${turn.turnKey}`,
@@ -996,9 +1182,19 @@
           primary: titleInfo.primary,
           badge: titleInfo.badge,
           focus: turn.focus,
-          isActive: isActiveTurn,
+          isActive: isWorkGroupActive,
           checklistSteps: turn.checklistSteps,
           items: turn.workItems,
+        });
+      }
+
+      for (const launch of turn.browserLaunches) {
+        blocks.push({
+          kind: 'browser_notice',
+          key: `browser-${turn.turnKey}-${launch.absIdx}`,
+          absIdx: launch.absIdx,
+          role: launch.role,
+          isActive: Boolean(launch.isActive || (turnActiveSubagent?.isBrowser && isLastTurn)),
         });
       }
 
@@ -1015,7 +1211,7 @@
       }
 
       for (const appr of turn.waitingApprovals) blocks.push(appr);
-      for (const err of turn.errors) blocks.push(err);
+      for (const err of visibleErrors) blocks.push(err);
 
       // Only show the bottom aggregated file-changes summary card once the turn has finished
       if (turn.fileChangesMap.size > 0 && !isActiveTurn) {
@@ -1037,7 +1233,7 @@
       }
     }
 
-    return { blocks, activeFocus };
+    return { blocks, activeFocus, activeSubagentStatus };
   }
 
   window.__AGLR_STREAM_UTILS = {

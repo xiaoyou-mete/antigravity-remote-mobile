@@ -64,8 +64,44 @@ details[open] > summary .card-chevron {
   min-width: 0;
 }
 
-.step-group.is-active .step-group-title {
+.step-group.is-active .step-group-title,
+.thought-disclosure.is-active .thought-label {
   color: var(--fg-2);
+  background: linear-gradient(90deg, var(--fg-2) 0%, var(--fg) 42%, var(--fg-muted) 68%, var(--fg-2) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: text-shimmer 2.2s linear infinite;
+}
+
+.browser-launch-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  min-width: 0;
+}
+
+.browser-launch-row.is-active {
+  color: var(--fg-2);
+}
+
+.browser-launch-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+  flex: none;
+}
+
+.browser-launch-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .step-group-badge {
@@ -145,6 +181,10 @@ details[open] > summary .card-chevron {
 
 .step-row-ic.cmd {
   color: var(--primary);
+}
+
+.step-row-ic.warn {
+  color: var(--warn);
 }
 
 .step-row-verb {

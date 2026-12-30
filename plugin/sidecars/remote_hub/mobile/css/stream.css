@@ -545,6 +545,11 @@
   flex: none;
 }
 
+.stream-working .working-ic {
+  color: var(--primary);
+  flex: none;
+}
+
 .working-focus {
   font-size: 13.5px;
   color: var(--fg-muted);

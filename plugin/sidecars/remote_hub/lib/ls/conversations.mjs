@@ -34,6 +34,127 @@ function isWaitingRunStatus(status) {
   return typeof status === 'string' && status.includes('WAITING');
 }
 
+export function isActiveRunStatus(status) {
+  return status === RUNNING_STATUS || isWaitingRunStatus(status);
+}
+
+export function extractSubagentParentIds(id, summary) {
+  if (!summary || typeof summary !== 'object') return [];
+  const tm = summary.trajectoryMetadata && typeof summary.trajectoryMetadata === 'object' ? summary.trajectoryMetadata : {};
+  const md = summary.metadata && typeof summary.metadata === 'object' ? summary.metadata : {};
+  const ids = new Set();
+  for (const candidate of [
+    summary.parentConversationId,
+    summary.parentCascadeId,
+    summary.parentTrajectoryId,
+    tm.parentConversationId,
+    tm.parentCascadeId,
+    tm.parentTrajectoryId,
+    md.parentConversationId,
+    md.parentCascadeId,
+    md.parentTrajectoryId,
+    summary.rootConversationId,
+    tm.rootConversationId,
+    md.rootConversationId,
+  ]) {
+    if (typeof candidate === 'string' && candidate.trim() && candidate.trim() !== id) {
+      ids.add(candidate.trim());
+    }
+  }
+  return [...ids];
+}
+
+export function summarizeActiveSubagent(id, summary) {
+  const tm = summary?.trajectoryMetadata && typeof summary.trajectoryMetadata === 'object' ? summary.trajectoryMetadata : {};
+  const title = String(summary?.summary || summary?.annotations?.title || '').trim();
+  const typeName = String(
+    summary?.subagentType ||
+      tm.subagentType ||
+      tm.typeName ||
+      tm.agentType ||
+      tm.subagentTypeName ||
+      ''
+  ).trim();
+  const role = String(summary?.subagentRole || tm.subagentRole || tm.role || title || '').trim();
+  const isBrowser = Boolean(
+    summary?.isBrowserSubagent === true ||
+      tm.isBrowserSubagent === true ||
+      /browser/i.test(typeName) ||
+      /browser|浏览器/i.test(role) ||
+      /browser|浏览器/i.test(title)
+  );
+  return {
+    id,
+    role: role || title,
+    title,
+    typeName,
+    isBrowser,
+    status: summary?.status || RUNNING_STATUS,
+  };
+}
+
+function collectActiveSubagentsByParent(summariesMap, csConversations = null) {
+  const byParent = new Map();
+  const record = (parentId, entry) => {
+    if (!parentId || !entry?.id) return;
+    let list = byParent.get(parentId);
+    if (!list) {
+      list = [];
+      byParent.set(parentId, list);
+    }
+    if (!list.some((x) => x.id === entry.id)) list.push(entry);
+  };
+
+  for (const [id, summary] of Object.entries(summariesMap || {})) {
+    if (!summary || typeof summary !== 'object') continue;
+    if (!isActiveRunStatus(summary.status)) continue;
+    const parentIds = extractSubagentParentIds(id, summary);
+    if (parentIds.length === 0) continue;
+    const info = summarizeActiveSubagent(id, summary);
+    for (const pid of parentIds) record(pid, info);
+  }
+
+  if (Array.isArray(csConversations)) {
+    for (const conv of csConversations) {
+      const id = conv?.id;
+      if (!id) continue;
+      const st = conv.state || {};
+      const status = st.runState === 'RUN_STATE_RUNNING' ? RUNNING_STATUS : '';
+      if (!isActiveRunStatus(status)) continue;
+      const md = conv.metadata || {};
+      const ann = conv.annotations || {};
+      const synthetic = {
+        summary: (ann.title && ann.title.trim()) || (st.summary && st.summary.trim()) || '',
+        status,
+        metadata: md,
+      };
+      const parentIds = extractSubagentParentIds(id, synthetic);
+      if (parentIds.length === 0) continue;
+      const info = summarizeActiveSubagent(id, synthetic);
+      for (const pid of parentIds) record(pid, info);
+    }
+  }
+
+  return byParent;
+}
+
+function attachActiveSubagents(finalMerged, activeSubagentsByParent) {
+  if (!activeSubagentsByParent || activeSubagentsByParent.size === 0) return;
+  for (const [id, entry] of Object.entries(finalMerged || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    const active = activeSubagentsByParent.get(id);
+    if (!active || active.length === 0) continue;
+    const next = { ...entry, activeSubagents: active };
+    if (next.status === 'CASCADE_RUN_STATUS_IDLE' || next.status === 'CASCADE_RUN_STATUS_UNLOADED') {
+      next.status = RUNNING_STATUS;
+    }
+    if (active.some((s) => isWaitingRunStatus(s.status))) {
+      next.waitingForUser = true;
+    }
+    finalMerged[id] = next;
+  }
+}
+
 function hasWaitingStep(steps) {
   return Array.isArray(steps) && steps.some((step) => step && step.status === WAITING_STEP_STATUS);
 }
@@ -308,6 +429,7 @@ export function createConversationHandlers({
         }
       }
       await enrichWaitingStates(finalMerged);
+      attachActiveSubagents(finalMerged, collectActiveSubagentsByParent(merged, csRes.data.conversations));
       return { trajectorySummaries: finalMerged };
     }
 
@@ -365,6 +487,7 @@ export function createConversationHandlers({
       }
     }
     await enrichWaitingStates(finalMerged);
+    attachActiveSubagents(finalMerged, collectActiveSubagentsByParent(merged));
 
     return { trajectorySummaries: finalMerged };
   }

@@ -1583,4 +1583,221 @@ export async function runUiStreamTests() {
     assert.equal(permBtn.classList.contains('is-auto'), true);
     assert.equal(permLabel.textContent, '自动');
   });
+
+  await test('Recovered/hidden/retriable errors never overshadow browser subagent status, and active work_group avoids duplicate Working line', async () => {
+    const sandbox = loadFrontendInVm();
+    const { buildStreamBlocks } = sandbox.window.__AGLR_STREAM_UTILS;
+
+    // 1. Intermediate API error (attempt 1) followed by browser subagent launch & handoff reply
+    const browserSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '排查权限模式同步原因' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-30T16:00:00Z' },
+        plannerResponse: {
+          thinking: '准备检查协议定义',
+          toolCalls: [{ name: 'update_focus', argumentsJson: JSON.stringify({ focus: 'Searching public repos and docs' }) }],
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+        errorMessage: {
+          error: {
+            userErrorMessage: 'API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded',
+          },
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { completedAt: '2026-12-30T16:13:51Z' },
+        plannerResponse: {
+          toolCalls: [
+            {
+              name: 'invoke_subagent',
+              argumentsJson: JSON.stringify({
+                TypeName: 'browser',
+                Role: 'Buf Schema Proto Inspector',
+                Prompt: 'Inspect agy-protos permission_preset definitions',
+              }),
+            },
+          ],
+          modifiedResponse: '正在查看公开的 `agy-protos` 协议定义，马上回来同步排查结论。',
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        invokeSubagent: {
+          subagents: [
+            {
+              role: 'Buf Schema Proto Inspector',
+              typeName: 'browser',
+              initialPrompt: 'Inspect agy-protos permission_preset definitions',
+            },
+          ],
+        },
+      },
+    ];
+
+    const browserBuilt = buildStreamBlocks(browserSteps, 123, {
+      running: false,
+      trajectoryId: '4c0299ba-76f2-472e-a738-71812026a97e',
+      activeSubagents: [
+        {
+          id: 'sub-browser-1',
+          role: 'Buf Schema Proto Inspector',
+          title: 'Buf Schema Proto Inspector',
+          typeName: 'browser',
+          isBrowser: true,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+        },
+      ],
+    });
+    assert.deepEqual(
+      Array.from(browserBuilt.blocks, (b) => b.kind),
+      ['user', 'work_group', 'browser_notice', 'assistant']
+    );
+    assert.equal(browserBuilt.blocks.some((b) => b.kind === 'error'), false);
+    const workGroup = browserBuilt.blocks.find((b) => b.kind === 'work_group');
+    assert.ok(workGroup.items.some((it) => it.kind === 'error_trace' && it.text.includes('stream idle timeout')));
+    const notice = browserBuilt.blocks.find((b) => b.kind === 'browser_notice');
+    assert.equal(notice.role, 'Buf Schema Proto Inspector');
+    assert.equal(browserBuilt.activeSubagentStatus?.isBrowser, true);
+    assert.equal(browserBuilt.activeSubagentStatus?.role, 'Buf Schema Proto Inspector');
+    assert.equal(browserBuilt.blocks.find((b) => b.kind === 'assistant')?.isTurnActive, true);
+
+    // 2. Hidden error (shouldShowUser: false) never renders as top-level Error even when idle at tail
+    const hiddenErrBuilt = buildStreamBlocks(
+      [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hello' }] } },
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          errorMessage: {
+            shouldShowUser: false,
+            error: { userErrorMessage: 'API error (attempt 1): transient timeout' },
+          },
+        },
+      ],
+      0,
+      { running: false }
+    );
+    assert.equal(hiddenErrBuilt.blocks.some((b) => b.kind === 'error'), false);
+
+    // 3. In-flight retriable attempt error at tail is suppressed while active, but surfaces if run stops unrecovered
+    const retriableTailSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hello' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+        errorMessage: {
+          error: {
+            userErrorMessage: 'API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded',
+          },
+        },
+      },
+    ];
+    const activeRetriable = buildStreamBlocks(retriableTailSteps, 0, { running: true });
+    assert.equal(activeRetriable.blocks.some((b) => b.kind === 'error'), false);
+    const stoppedRetriable = buildStreamBlocks(retriableTailSteps, 0, { running: false });
+    assert.equal(stoppedRetriable.blocks.filter((b) => b.kind === 'error').length, 1);
+
+    // 4. Native CORTEX_STEP_TYPE_BROWSER_SUBAGENT step while running sets activeSubagentStatus.isBrowser
+    const nativeBrowserBuilt = buildStreamBlocks(
+      [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '打开网页' }] } },
+        {
+          type: 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT',
+          status: 'CORTEX_STEP_STATUS_RUNNING',
+          browserSubagent: { taskName: 'Check GitHub PR', task: 'Open PR page' },
+        },
+      ],
+      0,
+      { running: true }
+    );
+    assert.equal(nativeBrowserBuilt.activeSubagentStatus?.isBrowser, true);
+    assert.equal(nativeBrowserBuilt.activeSubagentStatus?.role, 'Check GitHub PR');
+    assert.ok(nativeBrowserBuilt.blocks.some((b) => b.kind === 'browser_notice' && b.role === 'Check GitHub PR'));
+
+    // 5. Stream DOM rendering: active work_group at tail renders ONE line (no duplicate stream-working),
+    //    while active browser subagent renders browser status footer and zero Error blocks
+    const chatStream = { innerHTML: '', scrollTop: 0, scrollHeight: 0 };
+    const state = {
+      activeId: 'conv-detail-test',
+      activeSummary: { trajectoryId: '4c0299ba-76f2-472e-a738-71812026a97e', status: 'CASCADE_RUN_STATUS_RUNNING' },
+      steps: [
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '排查权限问题' }] } },
+        {
+          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          plannerResponse: {
+            toolCalls: [
+              {
+                name: 'update_focus',
+                argumentsJson: JSON.stringify({
+                  focus: 'Searching public repos and docs for Antigravity permission protocol',
+                }),
+              },
+            ],
+          },
+        },
+        {
+          type: 'CORTEX_STEP_TYPE_GREP_SEARCH',
+          grepSearch: { query: 'permissionPreset', results: [{}], searchPathUri: 'file:///proj/lib' },
+        },
+      ],
+      baseOffset: 0,
+      hasMore: false,
+      loadingOlder: false,
+      optimisticMsgs: [],
+      expandedKeys: new Set(),
+      respondedKeys: new Set(),
+      askDrafts: new Map(),
+      rawTextByKey: new Map(),
+      feedbackByKey: new Map(),
+      wsConnected: true,
+      wsStatusKnown: true,
+      wsRunning: true,
+      wsActiveSubagents: [],
+      stickBottom: true,
+    };
+    const ctrl = sandbox.window.AGLR.stream.createStreamController({
+      state,
+      $: (id) => (id === 'chat-stream' ? chatStream : null),
+      esc: sandbox.window.escHtml,
+      renderMd: sandbox.window.renderMarkdown,
+      isConversationRunning: () => state.wsRunning || state.wsActiveSubagents.length > 0,
+    });
+
+    // 5a. Active work_group at tail -> single line, NO duplicate stream-working
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="step-group is-active"'));
+    assert.ok(chatStream.innerHTML.includes('Searching public repos and docs for Antigravity permission protocol'));
+    assert.equal(chatStream.innerHTML.includes('class="stream-working'), false);
+
+    // 5b. Brand-new turn before any work_group -> shows stream-working
+    state.steps = [{ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '刚发出消息' }] } }];
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="stream-working"'));
+    assert.ok(chatStream.innerHTML.includes('Working'));
+
+    // 5c. Active browser subagent after recovered error -> shows browser notice + 正在使用浏览器, NO msg-error
+    state.steps = browserSteps;
+    state.wsRunning = true;
+    state.wsActiveSubagents = [
+      {
+        id: 'sub-browser-1',
+        role: 'Buf Schema Proto Inspector',
+        title: 'Buf Schema Proto Inspector',
+        typeName: 'browser',
+        isBrowser: true,
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+      },
+    ];
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('已启动 Buf Schema Proto Inspector'));
+    assert.ok(chatStream.innerHTML.includes('正在使用浏览器'));
+    assert.equal(chatStream.innerHTML.includes('class="msg-error"'), false);
+    assert.equal(chatStream.innerHTML.includes('class="assistant-actions"'), false);
+  });
 }

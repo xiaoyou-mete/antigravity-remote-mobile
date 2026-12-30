@@ -71,7 +71,9 @@ export function extractErrorSummary(step) {
   if (!step || typeof step !== 'object') return '';
   const em = step.errorMessage;
   if (!em || typeof em !== 'object') return '';
+  if (em.shouldShowUser === false || em.hidden === true) return '';
   const errObj = em.error && typeof em.error === 'object' ? em.error : {};
+  if (errObj.shouldShowUser === false) return '';
   return trimSnippet(
     errObj.userErrorMessage || errObj.message || errObj.shortError || errObj.fullError || em.message || '',
     110
@@ -95,6 +97,14 @@ export function extractOutcomeFromSteps(steps, runStatus = '') {
     if (s.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
       const errText = extractErrorSummary(s);
       if (errText) return { kind: 'task_error', body: errText };
+      continue;
+    }
+    if (
+      s.type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' ||
+      s.type === 'CORTEX_STEP_TYPE_SUBAGENT' ||
+      s.type === 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT'
+    ) {
+      break;
     }
     if (s.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' && s.plannerResponse) {
       const text = trimSnippet(s.plannerResponse.modifiedResponse || s.plannerResponse.response || '', 110);

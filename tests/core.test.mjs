@@ -4,6 +4,7 @@
  * local media path safety, and Settings/LS discovery helpers.
  */
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,11 +12,13 @@ import { join } from 'node:path';
 
 import { AuthManager, parseCookies, parseDeviceLabel } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
 import { normalizeHostLocale, readHostUiLocale } from '../plugin/sidecars/remote_hub/lib/host_locale.mjs';
+import { createConversationHandlers } from '../plugin/sidecars/remote_hub/lib/ls/conversations.mjs';
 import {
   parseCommandCandidate,
   parsePsCandidates,
   seedInstanceFromEnv,
 } from '../plugin/sidecars/remote_hub/lib/ls/discovery.mjs';
+import { createStreamAttacher } from '../plugin/sidecars/remote_hub/lib/ls/stream_poller.mjs';
 import {
   isGitPluginCheckout,
   MANIFEST_TRANSLATIONS,
@@ -437,5 +440,99 @@ function run(argv) {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  await test('Active child browser subagent keeps parent conversation running in listConversations & stream_poller', async () => {
+    const parentId = 'parent-conv-1';
+    const childId = 'browser-sub-1';
+    const mockTrajectories = {
+      [parentId]: {
+        summary: 'Mobile Permission Dropdown Sync Issue',
+        stepCount: 128,
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: '2026-12-30T16:14:00Z',
+        trajectoryId: 'traj-parent',
+      },
+      [childId]: {
+        summary: 'Buf Schema Proto Inspector',
+        stepCount: 4,
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        lastModifiedTime: '2026-12-30T16:14:05Z',
+        trajectoryId: 'traj-sub',
+        trajectoryMetadata: {
+          parentConversationId: parentId,
+          rootConversationId: parentId,
+          subagentType: 'browser',
+          role: 'Buf Schema Proto Inspector',
+        },
+      },
+    };
+
+    const mockRouter = {
+      discovery: { getInstances: async () => [{ pid: 1, workspaceId: '', appDataDir: '' }] },
+      conversationAffinity: new Map(),
+      conversationInstanceAffinity: new Map(),
+      rpc: {
+        call: async (method) => {
+          if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: mockTrajectories };
+          return {};
+        },
+      },
+      rpcAny: async () => ({}),
+      rpcForConversation: async (method, id) => {
+        if (method === 'GetCascadeTrajectory') {
+          const entry = mockTrajectories[id];
+          return { cascadeId: id, status: entry?.status || 'CASCADE_RUN_STATUS_IDLE', numTotalSteps: entry?.stepCount || 0 };
+        }
+        if (method === 'GetAllCascadeTrajectories') {
+          return { trajectorySummaries: mockTrajectories };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          return { steps: [] };
+        }
+        return {};
+      },
+    };
+
+    const handlers = createConversationHandlers({
+      router: mockRouter,
+      bridge: null,
+      homeDir: tmpdir(),
+      logger: { warn() {}, debug() {} },
+      signals: new EventEmitter(),
+      messageTracker: { annotateSteps: (_id, _off, s) => s },
+    });
+    const listed = await handlers.listConversations();
+    const parentSummary = listed.trajectorySummaries[parentId];
+    assert.ok(parentSummary);
+    assert.equal(listed.trajectorySummaries[childId], undefined);
+    assert.equal(parentSummary.status, 'CASCADE_RUN_STATUS_RUNNING');
+    assert.equal(parentSummary.activeSubagents?.length, 1);
+    assert.equal(parentSummary.activeSubagents[0].isBrowser, true);
+    assert.equal(parentSummary.activeSubagents[0].role, 'Buf Schema Proto Inspector');
+
+    // Stream poller reports running=true + activeSubagents even while parent status is IDLE
+    const sent = [];
+    const client = Object.assign(new EventEmitter(), {
+      closed: false,
+      sendJson: (msg) => sent.push(msg),
+    });
+    const attach = createStreamAttacher({
+      router: mockRouter,
+      signals: new EventEmitter(),
+      messageTracker: { annotateSteps: (_id, _off, s) => s },
+      logger: { debug() {} },
+    });
+    attach(client, parentId);
+    await new Promise((r) => setTimeout(r, 30));
+    client.closed = true;
+    client.emit('close');
+
+    const readyMsg = sent.find((m) => m.type === 'ready');
+    assert.ok(readyMsg);
+    assert.equal(readyMsg.running, true);
+    assert.equal(readyMsg.activeSubagents?.length, 1);
+    assert.equal(readyMsg.activeSubagents[0].isBrowser, true);
+    assert.equal(readyMsg.activeSubagents[0].role, 'Buf Schema Proto Inspector');
   });
 }

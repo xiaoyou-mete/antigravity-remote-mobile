@@ -329,6 +329,7 @@
     ws: null,
     wsConnected: false,
     wsRunning: false,
+    wsActiveSubagents: [],
     wsStatusKnown: false,
     wsUseQueryAuth: false,
     reconnectTimer: null,
@@ -603,24 +604,36 @@
 
   function isConversationRunning() {
     if (state.wsConnected && state.wsStatusKnown) {
-      return Boolean(state.wsRunning);
+      return Boolean(state.wsRunning || (Array.isArray(state.wsActiveSubagents) && state.wsActiveSubagents.length > 0));
     }
-    return Boolean(state.wsRunning || state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING');
+    return Boolean(
+      state.wsRunning ||
+        state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+        (Array.isArray(state.activeSummary?.activeSubagents) && state.activeSummary.activeSubagents.length > 0)
+    );
   }
 
-  function applyWsRunningState(running, { refreshOnIdle = false } = {}) {
-    const next = Boolean(running);
+  function applyWsRunningState(running, { refreshOnIdle = false, activeSubagents = undefined } = {}) {
+    const subList = Array.isArray(activeSubagents)
+      ? activeSubagents
+      : running
+        ? state.wsActiveSubagents
+        : [];
+    const next = Boolean(running || subList.length > 0);
     const prev = isConversationRunning();
     state.wsStatusKnown = true;
     state.wsRunning = next;
+    state.wsActiveSubagents = subList;
     const nextStatus = next ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
     if (state.activeSummary) {
       state.activeSummary.status = nextStatus;
+      state.activeSummary.activeSubagents = subList;
       if (!next) state.activeSummary.waitingForUser = false;
     }
     const hit = state.activeId ? state.conversations.find((c) => c.id === state.activeId) : null;
     if (hit?.summary) {
       hit.summary.status = nextStatus;
+      hit.summary.activeSubagents = subList;
       if (!next) hit.summary.waitingForUser = false;
     }
     if (state.activeId) {
@@ -1007,6 +1020,7 @@
           const summary = { ...hit.summary };
           if (state.wsConnected && state.wsStatusKnown) {
             summary.status = state.wsRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
+            summary.activeSubagents = state.wsActiveSubagents;
             const trajId = summary.trajectoryId || state.activeId;
             summary.waitingForUser = state.steps.some(
               (s, i) =>
@@ -1074,7 +1088,13 @@
     state.baseOffset = 0;
     state.endOffset = 0;
     state.hasMore = false;
-    state.wsRunning = state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING';
+    state.wsRunning = Boolean(
+      state.activeSummary?.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+        (Array.isArray(state.activeSummary?.activeSubagents) && state.activeSummary.activeSubagents.length > 0)
+    );
+    state.wsActiveSubagents = Array.isArray(state.activeSummary?.activeSubagents)
+      ? state.activeSummary.activeSubagents
+      : [];
     state.wsStatusKnown = false;
     state.optimisticMsgs = [];
     state.expandedKeys.clear();
@@ -1205,13 +1225,18 @@
         return;
       }
       if (msg.type === 'ready') {
-        if (typeof msg.running === 'boolean') {
-          applyWsRunningState(msg.running);
+        if (typeof msg.running === 'boolean' || Array.isArray(msg.activeSubagents)) {
+          applyWsRunningState(Boolean(msg.running), {
+            activeSubagents: Array.isArray(msg.activeSubagents) ? msg.activeSubagents : [],
+          });
         }
         return;
       }
       if (msg.type === 'status') {
-        applyWsRunningState(Boolean(msg.running), { refreshOnIdle: true });
+        applyWsRunningState(Boolean(msg.running), {
+          refreshOnIdle: true,
+          activeSubagents: Array.isArray(msg.activeSubagents) ? msg.activeSubagents : [],
+        });
         return;
       }
       if (msg.type === 'steps') {
@@ -1663,6 +1688,7 @@
     state.endOffset = 0;
     state.hasMore = false;
     state.wsRunning = false;
+    state.wsActiveSubagents = [];
     state.wsStatusKnown = false;
     state.optimisticMsgs = [];
     state.expandedKeys.clear();

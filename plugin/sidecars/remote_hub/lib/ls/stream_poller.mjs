@@ -8,7 +8,12 @@
  */
 import { isRecoverableStepError, oversizedStepOffset, placeholderStep } from './rpc.mjs';
 import { findNextValidOffset } from './routing.mjs';
-import { RUNNING_STATUS } from './conversations.mjs';
+import {
+  RUNNING_STATUS,
+  extractSubagentParentIds,
+  isActiveRunStatus,
+  summarizeActiveSubagent,
+} from './conversations.mjs';
 
 const ACTIVE_INTERVAL = 200;
 const HEARTBEAT_INTERVAL = 1000;
@@ -35,19 +40,35 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
     let emptyCount = 0;
     let minActiveUntil = 0;
     let seenActive = false;
+    let lastActiveSubagents = [];
+    let lastSubagentsSig = '';
 
     const send = (msg) => {
       if (isOpen()) client.sendJson(msg);
     };
+
+    const subagentsSig = (list) =>
+      (Array.isArray(list) ? list : [])
+        .map((s) => `${s.id}:${s.status}:${s.role || ''}:${s.isBrowser ? 1 : 0}`)
+        .join('|');
 
     const cancelTimer = () => {
       if (pendingTimer !== null) clearTimeout(pendingTimer);
       pendingTimer = null;
     };
 
-    const pushStatus = (running) => send({ type: 'status', running });
+    const pushStatus = (running, activeSubagents = []) => {
+      const list = Array.isArray(activeSubagents) ? activeSubagents : [];
+      lastActiveSubagents = list;
+      lastSubagentsSig = subagentsSig(list);
+      send({
+        type: 'status',
+        running: Boolean(running),
+        ...(list.length > 0 ? { activeSubagents: list } : { activeSubagents: [] }),
+      });
+    };
 
-    const enterActive = (guard = true) => {
+    const enterActive = (guard = true, activeSubagents = []) => {
       if (destroyed) return;
       if (guard) {
         minActiveUntil = Date.now() + MIN_ACTIVE_MS;
@@ -56,10 +77,14 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
         minActiveUntil = 0;
         seenActive = true;
       }
-      if (pollState === 'active') return;
+      const nextSig = subagentsSig(activeSubagents);
+      if (pollState === 'active') {
+        if (nextSig !== lastSubagentsSig) pushStatus(true, activeSubagents);
+        return;
+      }
       pollState = 'active';
       emptyCount = 0;
-      pushStatus(true);
+      pushStatus(true, activeSubagents);
       cancelTimer();
       scheduleNext(0);
     };
@@ -71,8 +96,10 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
       emptyCount = 0;
       minActiveUntil = 0;
       seenActive = false;
+      lastActiveSubagents = [];
+      lastSubagentsSig = '';
       cancelTimer();
-      if (wasActive) pushStatus(false);
+      if (wasActive) pushStatus(false, []);
       scheduleHeartbeat();
     };
 
@@ -145,12 +172,38 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
     const trajectory = () =>
       router.rpcForConversation('GetCascadeTrajectory', cascadeId, { cascadeId }, undefined, true);
 
+    const findActiveSubagents = async () => {
+      try {
+        const data = await router.rpcForConversation('GetAllCascadeTrajectories', cascadeId, {}, undefined, true);
+        const summaries = data?.trajectorySummaries;
+        if (!summaries || typeof summaries !== 'object') return [];
+        const active = [];
+        for (const [id, summary] of Object.entries(summaries)) {
+          if (!summary || typeof summary !== 'object') continue;
+          if (!isActiveRunStatus(summary.status)) continue;
+          const parentIds = extractSubagentParentIds(id, summary);
+          if (parentIds.includes(cascadeId)) {
+            active.push(summarizeActiveSubagent(id, summary));
+          }
+        }
+        return active;
+      } catch {
+        return [];
+      }
+    };
+
     const checkTrajectoryStatus = async () => {
       try {
         const status = (await trajectory())?.status ?? '';
-        return { status, done: TERMINAL_STATUSES.has(status) };
+        if (status === RUNNING_STATUS || status === 'CASCADE_RUN_STATUS_IDLE') {
+          const activeSubagents = await findActiveSubagents();
+          if (status === RUNNING_STATUS || activeSubagents.length > 0) {
+            return { status: RUNNING_STATUS, done: false, activeSubagents };
+          }
+        }
+        return { status, done: TERMINAL_STATUSES.has(status), activeSubagents: [] };
       } catch {
-        return { status: '', done: false };
+        return { status: '', done: false, activeSubagents: [] };
       }
     };
 
@@ -164,15 +217,21 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
         if (grew) {
           seenActive = true;
           emptyCount = 0;
+          if (lastActiveSubagents.length > 0) {
+            pushStatus(true, []);
+          }
         } else {
           emptyCount += 1;
         }
 
-        if (emptyCount >= EMPTY_THRESHOLD) {
+        if (emptyCount >= EMPTY_THRESHOLD || (lastActiveSubagents.length > 0 && !grew)) {
           const check = await checkTrajectoryStatus();
           if (check.status === RUNNING_STATUS) {
             seenActive = true;
             emptyCount = 0;
+            if (subagentsSig(check.activeSubagents) !== lastSubagentsSig) {
+              pushStatus(true, check.activeSubagents);
+            }
           } else if (check.done && (seenActive || Date.now() >= minActiveUntil)) {
             await fetchAndPush(true);
             enterIdle();
@@ -182,7 +241,10 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
           }
         }
 
-        if (!destroyed && pollState === 'active') scheduleNext(ACTIVE_INTERVAL);
+        if (!destroyed && pollState === 'active') {
+          const nextDelay = lastActiveSubagents.length > 0 && !grew ? HEARTBEAT_INTERVAL : ACTIVE_INTERVAL;
+          scheduleNext(nextDelay);
+        }
       }, delay);
       pendingTimer.unref?.();
     };
@@ -195,8 +257,14 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
 
         try {
           const data = await trajectory();
-          if (data?.status === RUNNING_STATUS || (data?.numTotalSteps ?? 0) > lastStepCount) {
-            enterActive(false);
+          const activeSubagents =
+            data?.status === 'CASCADE_RUN_STATUS_IDLE' ? await findActiveSubagents() : [];
+          if (
+            data?.status === RUNNING_STATUS ||
+            activeSubagents.length > 0 ||
+            (data?.numTotalSteps ?? 0) > lastStepCount
+          ) {
+            enterActive(false, activeSubagents);
             return;
           }
         } catch {
@@ -246,10 +314,20 @@ export function createStreamAttacher({ router, signals, messageTracker, logger }
         // Report ready with an empty cursor; the UI reloads steps over REST
       }
       if (destroyed) return;
-      const isRunning = status === RUNNING_STATUS;
-      logger.debug?.(`[ls-ws:${shortId}] ready stepCount=${lastStepCount} status=${status}`);
-      send({ type: 'ready', stepCount: lastStepCount, running: isRunning });
-      if (isRunning) enterActive(false);
+      const activeSubagents =
+        status === RUNNING_STATUS || status === 'CASCADE_RUN_STATUS_IDLE' ? await findActiveSubagents() : [];
+      if (destroyed) return;
+      const isRunning = status === RUNNING_STATUS || activeSubagents.length > 0;
+      logger.debug?.(
+        `[ls-ws:${shortId}] ready stepCount=${lastStepCount} status=${status} activeSubagents=${activeSubagents.length}`
+      );
+      send({
+        type: 'ready',
+        stepCount: lastStepCount,
+        running: isRunning,
+        ...(activeSubagents.length > 0 ? { activeSubagents } : {}),
+      });
+      if (isRunning) enterActive(false, activeSubagents);
       else enterIdle();
     })();
   };
