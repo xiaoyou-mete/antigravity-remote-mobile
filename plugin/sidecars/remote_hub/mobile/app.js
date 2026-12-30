@@ -331,6 +331,7 @@
     quotaError: '',
     selectedModel: localStorage.getItem(MODEL_KEY) || '',
     defaultPermissionMode: 'auto',
+    workspacePermissionModes: {},
     permissionModeByConv: loadPermissionModeMap(),
     permissionSyncGenByConv: new Map(),
     permissionPendingByConv: new Set(),
@@ -784,9 +785,27 @@
     return state.activeId || '__draft__';
   }
 
+  function getWorkspaceDefaultPermissionMode(uri) {
+    if (!uri || !state.workspacePermissionModes || typeof state.workspacePermissionModes !== 'object') return '';
+    const direct = normalizePermissionMode(state.workspacePermissionModes[uri]);
+    if (direct) return direct;
+    const norm = String(uri).replace(/\/+$/, '');
+    for (const [k, v] of Object.entries(state.workspacePermissionModes)) {
+      if (String(k).replace(/\/+$/, '') === norm) {
+        const mode = normalizePermissionMode(v);
+        if (mode) return mode;
+      }
+    }
+    return '';
+  }
+
   function getEffectiveDefaultPermissionMode() {
-    const convDefault = state.activeId ? normalizePermissionMode(state.activeSummary?.defaultPermissionMode) : '';
-    return convDefault || state.defaultPermissionMode || 'auto';
+    if (state.activeId) {
+      const convDefault = normalizePermissionMode(state.activeSummary?.defaultPermissionMode);
+      return convDefault || state.defaultPermissionMode || 'auto';
+    }
+    const wsDefault = getWorkspaceDefaultPermissionMode(state.selectedWorkspaceUri);
+    return wsDefault || state.defaultPermissionMode || 'auto';
   }
 
   function getActivePermissionMode() {
@@ -984,8 +1003,16 @@
     try {
       const res = await api('/api/settings');
       const def = normalizePermissionMode(res?.defaultPermissionMode);
-      if (def) {
+      let changed = false;
+      if (def && def !== state.defaultPermissionMode) {
         state.defaultPermissionMode = def;
+        changed = true;
+      }
+      if (res?.workspacePermissionModes && typeof res.workspacePermissionModes === 'object') {
+        state.workspacePermissionModes = res.workspacePermissionModes;
+        changed = true;
+      }
+      if (changed) {
         syncPermissionTrigger();
         if (state.permissionMenuOpen) renderPermissionPopover();
       }
@@ -2314,7 +2341,11 @@
   $('workspace-popover')?.addEventListener('click', (e) => {
     e.stopPropagation();
     const row = e.target.closest('[data-pick-ws]');
-    if (row) wsPickerCtrl.select(row.dataset.pickWs);
+    if (row) {
+      wsPickerCtrl.select(row.dataset.pickWs);
+      syncPermissionTrigger();
+      if (state.permissionMenuOpen) renderPermissionPopover();
+    }
   });
 
   $('btn-new-conv')?.addEventListener('click', () => startNewDraftConversation());

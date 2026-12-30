@@ -77,10 +77,15 @@ export async function runLsDirectTests() {
                 permissionPreset: ls.userInfoPreset,
               },
             });
+          case 'ListProjects':
+            return reply(200, {
+              projectIds: ls.projectPreset ? ['proj-demo'] : [],
+            });
           case 'ReadProject':
             return reply(200, {
               project: {
                 id: body.id,
+                projectResources: { workspaceUris: ['file:///tmp/demo-app'] },
                 settings: ls.projectPreset ? { permissionPreset: ls.projectPreset } : {},
               },
             });
@@ -88,6 +93,7 @@ export async function runLsDirectTests() {
             return reply(200, {
               projects: (Array.isArray(body.ids) ? body.ids : []).map((id) => ({
                 id,
+                projectResources: { workspaceUris: ['file:///tmp/demo-app'] },
                 settings: ls.projectPreset ? { permissionPreset: ls.projectPreset } : {},
               })),
             });
@@ -249,6 +255,7 @@ export async function runLsDirectTests() {
     const hub = createRemoteHub({
       dataDir,
       appDataDir: appData,
+      homeDir: appData,
       lsAddress: `127.0.0.1:${lsPort}`,
       csrfToken: 'ls-csrf',
       lsOptions: { daemonDirs: [], processScan: false },
@@ -398,12 +405,28 @@ export async function runLsDirectTests() {
       const settings = await apiJson('/api/settings');
       assert.equal(settings.status, 200);
       assert.equal(settings.data.defaultPermissionMode, 'auto');
+      assert.equal(calls.some((c) => c.method === 'FetchUserInfo'), true);
       assert.equal(calls.some((c) => c.method === 'GetPermissionSettings'), true);
 
+      // FetchUserInfo (Desktop App UserSettings) takes priority over stale GetPermissionSettings
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
+      ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+      ls.projectPreset = 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW';
+      const settingsDesktopPriority = await apiJson('/api/settings');
+      assert.equal(settingsDesktopPriority.status, 200);
+      assert.equal(settingsDesktopPriority.data.defaultPermissionMode, 'auto');
+      assert.equal(settingsDesktopPriority.data.source, 'FetchUserInfo.userSettings.permissionPreset');
+      assert.equal(settingsDesktopPriority.data.sources?.getPermissionSettings?.mode, 'turbo');
+      assert.equal(settingsDesktopPriority.data.workspacePermissionModes?.['file:///tmp/demo-app'], 'review');
+      ls.projectPreset = '';
+
+      // When FetchUserInfo is UNSPECIFIED, falls back to GetPermissionSettings.globalPreset (ignoring deprecated ArtifactReviewMode)
+      ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_UNSPECIFIED';
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW';
       const settingsReview = await apiJson('/api/settings');
       assert.equal(settingsReview.status, 200);
       assert.equal(settingsReview.data.defaultPermissionMode, 'review');
+      assert.equal(settingsReview.data.source, 'GetPermissionSettings.globalPreset');
 
       // Deprecated globalArtifactReviewMode=TURBO must NOT hijack an UNSPECIFIED globalPreset
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_UNSPECIFIED';
@@ -662,6 +685,7 @@ export async function runLsDirectTests() {
 
       ls.annotationsById[cascadeId] = {};
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
+      ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_TURBO';
       ls.executorPreset = 'AGENT_PERMISSION_PRESET_AUTO';
       const permFromExec = await apiJson(`/api/conversations/${cascadeId}/permission`);
       assert.equal(permFromExec.status, 200);
@@ -671,6 +695,7 @@ export async function runLsDirectTests() {
       assert.equal(permFromExec.data.source, 'executorMetadata.cascadeConfig');
       ls.executorPreset = '';
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+      ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_AUTO';
 
       const reviewMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
         method: 'POST',

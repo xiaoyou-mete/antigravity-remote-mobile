@@ -15,6 +15,7 @@ import {
   PERMISSION_TOOL_CONFIGS,
   buildUpdateConversationPermissionRequest,
   fetchDefaultPermissionModeDetailed,
+  fetchWorkspacePermissionModes,
   normalizePermissionMode,
   permissionPresetForMode,
   resolveConversationPermission,
@@ -231,8 +232,14 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
       }
 
       if (method === 'GET' && pathname === '/api/settings') {
-        const result = await fetchDefaultPermissionModeDetailed(router);
-        return sendJson(res, 200, result);
+        const [result, workspacePermissionModes] = await Promise.all([
+          fetchDefaultPermissionModeDetailed(router, homeDir),
+          fetchWorkspacePermissionModes(router, homeDir),
+        ]);
+        return sendJson(res, 200, {
+          ...result,
+          workspacePermissionModes,
+        });
       }
 
       if (pathname === '/api/conversations') {
@@ -268,7 +275,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
         }
 
         if (rest === 'permission' && method === 'GET') {
-          const perm = await resolveConversationPermission(router, id);
+          const perm = await resolveConversationPermission(router, id, homeDir);
           if (perm.permissionMode) conversationPermissionCache.set(id, perm.permissionMode);
           else conversationPermissionCache.delete(id);
           return sendJson(res, 200, perm);

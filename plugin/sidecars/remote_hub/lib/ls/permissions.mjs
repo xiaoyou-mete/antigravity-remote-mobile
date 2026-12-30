@@ -8,6 +8,9 @@
  * - `UpdateConversationAnnotations` payloads for syncing with Antigravity Desktop.
  */
 
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 export const PERMISSION_PRESETS = {
   review: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
   auto: 'AGENT_PERMISSION_PRESET_AUTO',
@@ -112,11 +115,14 @@ export function buildUpdateConversationPermissionRequest(cascadeId, permissionMo
 }
 
 export function resolveV2PermissionPreset(settings) {
-  if (!settings || typeof settings !== 'object') return { mode: '', field: '' };
+  if (!settings || typeof settings !== 'object') return { mode: '', field: '', raw: '' };
   const candidates = [
-    ['globalPreset', settings.globalPreset],
-    ['permissionPreset', settings.permissionPreset],
     ['userSettings.permissionPreset', settings.userSettings?.permissionPreset],
+    ['user_settings.permission_preset', settings.user_settings?.permission_preset],
+    ['globalPreset', settings.globalPreset],
+    ['global_preset', settings.global_preset],
+    ['permissionPreset', settings.permissionPreset],
+    ['permission_preset', settings.permission_preset],
     ['userSettings.globalPreset', settings.userSettings?.globalPreset],
     [
       'userSettings.cascadeConfig.plannerConfig.toolConfig.permissionConfig.effectivePermissionPreset',
@@ -129,9 +135,9 @@ export function resolveV2PermissionPreset(settings) {
   ];
   for (const [field, raw] of candidates) {
     const mode = permissionModeFromPreset(raw);
-    if (mode) return { mode, field };
+    if (mode) return { mode, field, raw };
   }
-  return { mode: '', field: '' };
+  return { mode: '', field: '', raw: '' };
 }
 
 export function resolveLegacyAutoExecutionPolicy(settings) {
@@ -184,9 +190,88 @@ export function extractProjectPermissionMode(project) {
   const settings = project.settings && typeof project.settings === 'object' ? project.settings : project;
   return (
     permissionModeFromPreset(settings.permissionPreset) ||
+    permissionModeFromPreset(settings.permission_preset) ||
     permissionModeFromPreset(settings.autoExecutionPolicy) ||
+    permissionModeFromPreset(settings.auto_execution_policy) ||
     ''
   );
+}
+
+function collectFileUris(value, out, depth = 0) {
+  if (!value || depth > 5) return;
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (/^file:\/\//i.test(s)) out.add(s);
+    else if (s.startsWith('/') && !s.includes('\n')) out.add(`file://${encodeURI(s)}`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectFileUris(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'settings' || k === 'permissionGrants' || k === 'permission_grants') continue;
+      collectFileUris(v, out, depth + 1);
+    }
+  }
+}
+
+async function readUserConfigFile(homeDir) {
+  if (!homeDir) return null;
+  try {
+    const text = await readFile(join(homeDir, '.gemini', 'config', 'config.json'), 'utf8');
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWorkspacePermissionModes(router, homeDir = '') {
+  const map = {};
+  const addProject = (proj) => {
+    const mode = extractProjectPermissionMode(proj);
+    if (!mode) return;
+    const uris = new Set();
+    collectFileUris(proj?.projectResources ?? proj?.project_resources, uris);
+    collectFileUris(proj?.environments, uris);
+    collectFileUris(proj?.workspaceUri ?? proj?.workspace_uri ?? proj?.rootUri ?? proj?.rootPath, uris);
+    for (const uri of uris) map[uri] = mode;
+  };
+
+  if (homeDir) {
+    try {
+      const projectsDir = join(homeDir, '.gemini', 'config', 'projects');
+      const files = await readdir(projectsDir);
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const data = JSON.parse(await readFile(join(projectsDir, file), 'utf8'));
+          addProject(data);
+        } catch {
+          // ignore invalid project json
+        }
+      }
+    } catch {
+      // projects dir missing
+    }
+  }
+
+  try {
+    const listRes = await router.rpcAny('ListProjects', {});
+    const ids = Array.isArray(listRes?.projectIds) ? listRes.projectIds.filter(Boolean) : [];
+    if (ids.length > 0) {
+      const readRes = await router.rpcAny('ReadProjects', { ids });
+      for (const proj of Array.isArray(readRes?.projects) ? readRes.projects : []) {
+        addProject(proj);
+      }
+    }
+  } catch {
+    // Non-fatal on older LS versions
+  }
+
+  return map;
 }
 
 export function extractPermissionModeFromPlannerConfig(plannerConfig) {
@@ -229,37 +314,95 @@ export function extractPermissionModeFromGeneratorMetadataList(list) {
   return { mode: '', field: '' };
 }
 
-export async function fetchDefaultPermissionModeDetailed(router) {
-  const methods = ['GetPermissionSettings', 'FetchUserInfo', 'GetUserSettings'];
+export async function fetchDefaultPermissionModeDetailed(router, homeDir = '') {
+  const sources = {};
   const fetched = [];
 
-  // Pass 1: Permissions v2 AgentPermissionPreset only (never confuse deprecated ArtifactReviewMode)
-  for (const method of methods) {
+  // Query Desktop UserSettings (`FetchUserInfo`) first, then disk `UserConfig`, then `GetPermissionSettings`.
+  // Querying all primary sources (instead of short-circuiting before FetchUserInfo) avoids stale CLI/global
+  // overrides masking Desktop App's `jetbox_state_pb.UserSettings.permission_preset`.
+  const tryRpc = async (method, key) => {
     try {
       const raw = await router.rpcAny(method);
       fetched.push({ method, raw });
       const hit = resolveV2PermissionPreset(raw);
-      if (hit.mode) {
-        return { defaultPermissionMode: hit.mode, source: `${method}.${hit.field}` };
-      }
+      if (hit.mode) sources[key] = { mode: hit.mode, field: hit.field, raw: hit.raw };
+      return { raw, hit };
     } catch {
-      // Try next RPC method for compatibility across LS versions
+      return { raw: null, hit: { mode: '', field: '', raw: '' } };
     }
+  };
+
+  const [userInfoRes, permSettingsRes, configFile] = await Promise.all([
+    tryRpc('FetchUserInfo', 'fetchUserInfo'),
+    tryRpc('GetPermissionSettings', 'getPermissionSettings'),
+    readUserConfigFile(homeDir),
+  ]);
+
+  const configHit = resolveV2PermissionPreset(configFile);
+  if (configHit.mode) {
+    sources.userConfigFile = { mode: configHit.mode, field: configHit.field, raw: configHit.raw };
   }
 
-  // Pass 2: Legacy CascadeCommandsAutoExecution fallback (excluding deprecated ArtifactReviewMode)
+  // Pass 1: Permissions v2 AgentPermissionPreset priority:
+  //   FetchUserInfo (Desktop App live UserSettings) > config.json (Desktop UserConfig) > GetPermissionSettings
+  if (userInfoRes.hit.mode) {
+    return {
+      defaultPermissionMode: userInfoRes.hit.mode,
+      source: `FetchUserInfo.${userInfoRes.hit.field}`,
+      sources,
+    };
+  }
+  if (configHit.mode) {
+    return {
+      defaultPermissionMode: configHit.mode,
+      source: `userConfigFile.${configHit.field}`,
+      sources,
+    };
+  }
+  if (permSettingsRes.hit.mode) {
+    return {
+      defaultPermissionMode: permSettingsRes.hit.mode,
+      source: `GetPermissionSettings.${permSettingsRes.hit.field}`,
+      sources,
+    };
+  }
+
+  // Pass 2: Legacy GetUserSettings / CascadeCommandsAutoExecution fallback (excluding deprecated ArtifactReviewMode)
+  const legacyRes = await tryRpc('GetUserSettings', 'getUserSettings');
+  if (legacyRes.hit.mode) {
+    return {
+      defaultPermissionMode: legacyRes.hit.mode,
+      source: `GetUserSettings.${legacyRes.hit.field}`,
+      sources,
+    };
+  }
   for (const { method, raw } of fetched) {
     const hit = resolveLegacyAutoExecutionPolicy(raw);
     if (hit.mode) {
-      return { defaultPermissionMode: hit.mode, source: `${method}.${hit.field}` };
+      return {
+        defaultPermissionMode: hit.mode,
+        source: `${method}.${hit.field}`,
+        sources,
+      };
+    }
+  }
+  if (configFile) {
+    const legacyConfigHit = resolveLegacyAutoExecutionPolicy(configFile);
+    if (legacyConfigHit.mode) {
+      return {
+        defaultPermissionMode: legacyConfigHit.mode,
+        source: `userConfigFile.${legacyConfigHit.field}`,
+        sources,
+      };
     }
   }
 
-  return { defaultPermissionMode: 'auto', source: 'fallback' };
+  return { defaultPermissionMode: 'auto', source: 'fallback', sources };
 }
 
-export async function fetchDefaultPermissionMode(router) {
-  const { defaultPermissionMode } = await fetchDefaultPermissionModeDetailed(router);
+export async function fetchDefaultPermissionMode(router, homeDir = '') {
+  const { defaultPermissionMode } = await fetchDefaultPermissionModeDetailed(router, homeDir);
   return defaultPermissionMode;
 }
 
@@ -271,7 +414,7 @@ export async function fetchDefaultPermissionMode(router) {
  *   4. Project default (`ReadProject`) -> `project.settings.permissionPreset`
  *   5. Global default (`GetPermissionSettings` / `FetchUserInfo` / `GetUserSettings`)
  */
-export async function resolveConversationPermission(router, cascadeId) {
+export async function resolveConversationPermission(router, cascadeId, homeDir = '') {
   let summary = null;
   let ownerInstance;
   let projectId = '';
@@ -372,7 +515,7 @@ export async function resolveConversationPermission(router, cascadeId) {
     }
   }
 
-  const globalDefault = await fetchDefaultPermissionModeDetailed(router);
+  const globalDefault = await fetchDefaultPermissionModeDetailed(router, homeDir);
   const defaultPermissionMode = projectDefault || globalDefault.defaultPermissionMode;
   const defaultSource = projectDefault ? 'project.settings.permissionPreset' : globalDefault.source;
   const effectivePermissionMode = conversationMode || defaultPermissionMode;

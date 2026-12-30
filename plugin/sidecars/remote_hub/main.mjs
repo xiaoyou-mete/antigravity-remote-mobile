@@ -75,6 +75,7 @@ export function createRemoteHub({
   dataDir = resolveDataDir(),
   pluginDir = DEFAULT_PLUGIN_DIR,
   appDataDir = resolveAppDataDir(),
+  homeDir = homedir(),
   lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || '',
   csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '',
   listenHost = '0.0.0.0',
@@ -130,7 +131,7 @@ export function createRemoteHub({
   const lsApi = createLsApi({
     router: lsRouter,
     bridge,
-    homeDir: homedir(),
+    homeDir,
     logger: { warn: console.warn, error: console.error },
   });
 
