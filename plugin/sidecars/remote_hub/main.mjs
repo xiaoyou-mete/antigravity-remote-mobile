@@ -137,6 +137,7 @@ export function createRemoteHub({
       token: body.token,
       pin: body.pin,
       customName: body.deviceName,
+      deviceModel: body.deviceModel,
       ip: remoteIp,
       userAgent: req.headers['user-agent'] || '',
     });
@@ -565,6 +566,10 @@ export function createRemoteHub({
     destroy,
     rotatePairing: () => {
       auth.rotatePairingCode();
+      return getPanelState();
+    },
+    renameDevice: (deviceId, name) => {
+      auth.renameDevice(deviceId, name);
       return getPanelState();
     },
     revokeDevice: (deviceId) => {

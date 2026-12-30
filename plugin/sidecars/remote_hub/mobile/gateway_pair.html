@@ -370,16 +370,32 @@
         }
       }
 
+      async function detectClientDeviceModel() {
+        try {
+          const uad = navigator && navigator.userAgentData;
+          if (!uad || typeof uad.getHighEntropyValues !== 'function') return '';
+          const hints = await Promise.race([
+            uad.getHighEntropyValues(['model']),
+            new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+          ]);
+          return hints && typeof hints.model === 'string' ? hints.model.trim() : '';
+        } catch {
+          return '';
+        }
+      }
+
       async function exchange(payload, { silentError = false } = {}) {
         submitBtn.disabled = true;
         msgEl.className = 'msg';
         try {
+          const deviceModel = await detectClientDeviceModel();
+          const body = deviceModel ? { ...payload, deviceModel } : payload;
           const res = await fetch('/__aglr/auth/exchange', {
             method: 'POST',
             cache: 'no-store',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(body),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok) {

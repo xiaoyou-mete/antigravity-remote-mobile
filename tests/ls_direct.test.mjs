@@ -661,8 +661,11 @@ export async function runLsDirectTests() {
 
       const pairRes = await fetch(`${base1}/__aglr/auth/exchange`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36 EdgA/126.0',
+        },
+        body: JSON.stringify({ token, deviceModel: 'Pixel 8' }),
       });
       assert.equal(pairRes.status, 200);
       const setCookie = pairRes.headers.get('set-cookie') || '';
@@ -671,6 +674,9 @@ export async function runLsDirectTests() {
       assert.ok(setCookie.includes('SameSite=Lax'));
       assert.ok(setCookie.includes('Expires='));
       const pairData = await pairRes.json();
+      assert.equal(pairData.device.name, 'Pixel 8 · Edge');
+      hub1.renameDevice(pairData.device.id, '主力机 · Pixel 8');
+      assert.equal(hub1.getPanelState().devices[0].name, '主力机 · Pixel 8');
       const cookie = `aglr_session=${encodeURIComponent(pairData.sessionToken)}`;
 
       // Verify cookieOnly=1 distinguishes cookie auth from Bearer-only auth
@@ -698,6 +704,7 @@ export async function runLsDirectTests() {
       const s2 = await hub2.startLanServer();
       assert.equal(s2.ok, true);
       const base2 = `http://127.0.0.1:${s2.port}`;
+      assert.equal(hub2.getPanelState().devices[0].name, '主力机 · Pixel 8');
 
       // 1. Existing cookie authenticates GET / immediately after restart
       const homeCookie = await fetch(`${base2}/`, { headers: { Cookie: cookie } });

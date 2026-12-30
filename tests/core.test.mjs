@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AuthManager, parseCookies } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
+import { AuthManager, parseCookies, parseDeviceLabel } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
 import {
   parseCommandCandidate,
   parsePsCandidates,
@@ -201,6 +201,24 @@ function run(argv) {
       const throttled = restartedAuth.exchangePairing({ pin: '000000', ip: '192.168.3.99', userAgent: 'x' });
       assert.equal(throttled.ok, false);
       assert.equal(throttled.status, 429);
+
+      // parseDeviceLabel: filter reduced Android "K" placeholder, accept UA-CH model hint
+      const reducedEdgeUa =
+        'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 EdgA/126.0.0.0';
+      assert.equal(parseDeviceLabel(reducedEdgeUa), 'Android · Edge');
+      assert.equal(parseDeviceLabel(reducedEdgeUa, { deviceModel: 'Pixel 8' }), 'Pixel 8 · Edge');
+      assert.equal(parseDeviceLabel(reducedEdgeUa, { deviceModel: 'K' }), 'Android · Edge');
+      assert.equal(
+        parseDeviceLabel('Mozilla/5.0 (Linux; Android 14; ALN-AL00 Build/HUAWEIALN-AL00) AppleWebKit/537.36 Chrome/120.0 Mobile'),
+        'ALN-AL00 · Chrome'
+      );
+
+      // Rename device & verify persistence across restart
+      assert.equal(restartedAuth.renameDevice(ex1.device.id, '  主力手机 · Mate 60  '), true);
+      assert.equal(restartedAuth.renameDevice(ex1.device.id, '   '), false);
+      assert.equal(restartedAuth.renameDevice('non-existent-id', 'Test'), false);
+      const afterRenameAuth = new AuthManager(dir);
+      assert.equal(afterRenameAuth.listDevices().find((d) => d.id === ex1.device.id)?.name, '主力手机 · Mate 60');
 
       assert.equal(restartedAuth.revokeDevice(ex1.device.id), true);
       assert.deepEqual(revokedEvents, [ex1.device.id]);

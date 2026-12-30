@@ -44,6 +44,16 @@ export async function startPanelHost(hub, baseDir, { onHostReady = null } = {}) 
     app.api('/api/panel/update/check', () => hub.checkForUpdates(), 'POST');
     app.api('/api/panel/update/apply', () => hub.applyUpdate(), 'POST');
     app.api(
+      '/api/panel/rename',
+      (data) => {
+        if (data?.deviceId && typeof data?.name === 'string') {
+          return hub.renameDevice(String(data.deviceId), data.name);
+        }
+        return hub.getPanelState();
+      },
+      'POST'
+    );
+    app.api(
       '/api/panel/revoke',
       (data) => {
         if (data?.all) return hub.revokeAll();
@@ -82,6 +92,9 @@ export async function startPanelHost(hub, baseDir, { onHostReady = null } = {}) 
       if (url.pathname === '/api/panel/probe-ls') return sendJson(res, 200, await hub.probeLsNow());
       if (url.pathname === '/api/panel/update/check') return sendJson(res, 200, await hub.checkForUpdates());
       if (url.pathname === '/api/panel/update/apply') return sendJson(res, 200, await hub.applyUpdate());
+      if (url.pathname === '/api/panel/rename') {
+        return sendJson(res, 200, hub.renameDevice(String(body.deviceId || ''), String(body.name || '')));
+      }
       if (url.pathname === '/api/panel/revoke') {
         return sendJson(res, 200, body.all ? hub.revokeAll() : hub.revokeDevice(String(body.deviceId || '')));
       }

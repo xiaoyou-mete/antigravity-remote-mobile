@@ -51,7 +51,13 @@
     '尚未检测 Language Server 状态': 'Language Server status not checked yet',
     '在线': 'Online',
     '离线': 'Offline',
+    '改名': 'Rename',
+    '保存': 'Save',
+    '取消': 'Cancel',
     '踢出': 'Remove',
+    '设备名称不能为空': 'Device name cannot be empty',
+    '已更新设备名称': 'Device renamed',
+    '输入设备名称': 'Enter device name',
     '（推荐）': ' (recommended)',
     '（代理 TUN）': ' (proxy TUN)',
     '（虚拟网卡）': ' (virtual adapter)',
@@ -217,6 +223,8 @@
   let pendingRestart = null;
   let justUpdated = null;
   let updateActionBusy = false;
+  let editingDeviceId = null;
+  let renameSaving = false;
 
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
@@ -340,23 +348,11 @@
     const devices = st.devices || [];
     $('device-count').textContent = String(devices.length);
     $('btn-revoke-all').classList.toggle('hidden', devices.length === 0);
-    const listEl = $('device-list');
-    if (devices.length === 0) {
-      listEl.innerHTML = `<div class="empty">${esc(t('暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。'))}</div>`;
-    } else {
-      listEl.innerHTML = devices
-        .map((d) => `
-          <div class="device-item">
-            <div class="device-main">
-              <span class="dev-dot ${d.online ? 'online' : ''}" title="${d.online ? t('在线') : t('离线')}"></span>
-              <div style="min-width:0">
-                <div class="device-name">${esc(d.name)}</div>
-                <div class="device-meta">${esc(d.ip)} · ${d.online ? t('在线') : formatRelative(d.lastSeenAt)}</div>
-              </div>
-            </div>
-            <button type="button" class="link-btn danger" data-revoke="${esc(d.id)}">${esc(t('踢出'))}</button>
-          </div>`)
-        .join('');
+    if (editingDeviceId && !devices.some((d) => d.id === editingDeviceId)) {
+      editingDeviceId = null;
+    }
+    if (!editingDeviceId) {
+      renderDeviceList(devices);
     }
 
     // Plugin updates card
@@ -402,6 +398,86 @@
         <div class="diag-val">${esc(t('{count} 台', { count: devices.filter((d) => d.online).length }))}</div>
       </div>
     `;
+  }
+
+  function renderDeviceList(devices = latestState?.devices || []) {
+    const listEl = $('device-list');
+    if (devices.length === 0) {
+      listEl.innerHTML = `<div class="empty">${esc(t('暂无已配对手机，用手机相机或浏览器扫描上方二维码即可连接。'))}</div>`;
+      return;
+    }
+    listEl.innerHTML = devices
+      .map((d) => {
+        const isEditing = editingDeviceId === d.id;
+        if (isEditing) {
+          return `
+            <div class="device-item is-editing" data-device-id="${esc(d.id)}">
+              <div class="device-main">
+                <span class="dev-dot ${d.online ? 'online' : ''}" title="${d.online ? t('在线') : t('离线')}"></span>
+                <div class="device-edit-wrap">
+                  <input
+                    type="text"
+                    class="device-rename-input"
+                    data-rename-input="${esc(d.id)}"
+                    value="${esc(d.name)}"
+                    maxlength="48"
+                    placeholder="${esc(t('输入设备名称'))}"
+                    aria-label="${esc(t('输入设备名称'))}"
+                  >
+                  <div class="device-meta">${esc(d.ip)} · ${d.online ? t('在线') : formatRelative(d.lastSeenAt)}</div>
+                </div>
+              </div>
+              <div class="device-actions">
+                <button type="button" class="link-btn" data-rename-save="${esc(d.id)}">${esc(t('保存'))}</button>
+                <button type="button" class="link-btn muted" data-rename-cancel="1">${esc(t('取消'))}</button>
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="device-item" data-device-id="${esc(d.id)}">
+            <div class="device-main">
+              <span class="dev-dot ${d.online ? 'online' : ''}" title="${d.online ? t('在线') : t('离线')}"></span>
+              <div style="min-width:0">
+                <div class="device-name">${esc(d.name)}</div>
+                <div class="device-meta">${esc(d.ip)} · ${d.online ? t('在线') : formatRelative(d.lastSeenAt)}</div>
+              </div>
+            </div>
+            <div class="device-actions">
+              <button type="button" class="link-btn muted" data-rename-start="${esc(d.id)}">${esc(t('改名'))}</button>
+              <button type="button" class="link-btn danger" data-revoke="${esc(d.id)}">${esc(t('踢出'))}</button>
+            </div>
+          </div>`;
+      })
+      .join('');
+    if (editingDeviceId) {
+      const input = listEl.querySelector(`[data-rename-input="${CSS.escape(editingDeviceId)}"]`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+  }
+
+  async function saveDeviceRename(deviceId) {
+    if (renameSaving) return;
+    const input = $('device-list').querySelector(`[data-rename-input="${CSS.escape(deviceId)}"]`);
+    const nextName = String(input?.value || '').trim();
+    if (!nextName) {
+      showToast(t('设备名称不能为空'));
+      input?.focus();
+      return;
+    }
+    renameSaving = true;
+    try {
+      const st = await apiPost('/api/panel/rename', { deviceId, name: nextName });
+      editingDeviceId = null;
+      render(st);
+      showToast(t('已更新设备名称'));
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      renameSaving = false;
+    }
   }
 
   function renderUpdateCard(st) {
@@ -670,11 +746,41 @@
   });
 
   $('device-list').addEventListener('click', async (e) => {
+    const startBtn = e.target.closest('[data-rename-start]');
+    if (startBtn) {
+      editingDeviceId = startBtn.dataset.renameStart;
+      renderDeviceList();
+      return;
+    }
+    const saveBtn = e.target.closest('[data-rename-save]');
+    if (saveBtn) {
+      await saveDeviceRename(saveBtn.dataset.renameSave);
+      return;
+    }
+    if (e.target.closest('[data-rename-cancel]')) {
+      editingDeviceId = null;
+      renderDeviceList();
+      return;
+    }
     const btn = e.target.closest('[data-revoke]');
     if (!btn) return;
+    editingDeviceId = null;
     const st = await apiPost('/api/panel/revoke', { deviceId: btn.dataset.revoke });
     render(st);
     showToast(t('已踢出设备'));
+  });
+
+  $('device-list').addEventListener('keydown', async (e) => {
+    const input = e.target.closest('[data-rename-input]');
+    if (!input) return;
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      await saveDeviceRename(input.dataset.renameInput);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      editingDeviceId = null;
+      renderDeviceList();
+    }
   });
 
   // Boot loop

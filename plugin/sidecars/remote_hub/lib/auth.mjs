@@ -26,19 +26,43 @@ function b64urlDecode(str) {
   return Buffer.from(str.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64');
 }
 
-export function parseDeviceLabel(userAgent) {
+const INVALID_MODEL_RE = /^(?:k|u|wv|mobile|android|linux(?:\s+\w+)?|[a-z]{2}[-_][a-z]{2})$/i;
+
+function sanitizeDeviceModel(raw) {
+  const cleaned = String(raw || '')
+    .replace(/\s*Build\/.*$/i, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 36) return '';
+  if (INVALID_MODEL_RE.test(cleaned)) return '';
+  return cleaned;
+}
+
+function sanitizeDeviceName(raw) {
+  return String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 48);
+}
+
+export function parseDeviceLabel(userAgent, { deviceModel = '' } = {}) {
   const ua = String(userAgent || '');
-  let os = 'Mobile Device';
-  if (/HarmonyOS|OpenHarmony/i.test(ua)) os = 'HarmonyOS';
-  else if (/iPhone/i.test(ua)) os = 'iPhone';
-  else if (/iPad/i.test(ua)) os = 'iPad';
-  else if (/Android/i.test(ua)) {
-    const m = /Android [^;)]*;\s*([^;)]+)/i.exec(ua);
-    const model = m ? m[1].replace(/\s*Build\/.*$/i, '').trim() : '';
-    os = model && model.length <= 28 ? model : 'Android';
-  } else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
-  else if (/Windows/i.test(ua)) os = 'Windows';
-  else if (/Linux/i.test(ua)) os = 'Linux';
+  const hintModel = sanitizeDeviceModel(deviceModel);
+  let os = hintModel || 'Mobile Device';
+  if (!hintModel) {
+    if (/HarmonyOS|OpenHarmony/i.test(ua)) os = 'HarmonyOS';
+    else if (/iPhone/i.test(ua)) os = 'iPhone';
+    else if (/iPad/i.test(ua)) os = 'iPad';
+    else if (/Android/i.test(ua)) {
+      const m = /Android [^;)]*;\s*([^;)]+)/i.exec(ua);
+      const model = m ? sanitizeDeviceModel(m[1]) : '';
+      os = model || 'Android';
+    } else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
+    else if (/Windows/i.test(ua)) os = 'Windows';
+    else if (/Linux/i.test(ua)) os = 'Linux';
+  }
 
   let browser = 'Browser';
   if (/EdgA?|EdgiOS/i.test(ua)) browser = 'Edge';
@@ -150,7 +174,7 @@ export class AuthManager {
     return timingSafeEqual(ba, bb);
   }
 
-  exchangePairing({ token, pin, ip, userAgent, customName }) {
+  exchangePairing({ token, pin, ip, userAgent, customName, deviceModel }) {
     const cleanIp = normalizeIp(ip);
     const now = Date.now();
 
@@ -178,7 +202,7 @@ export class AuthManager {
     this.rotatePairingCode();
 
     const deviceId = randomBytes(12).toString('hex');
-    const label = (typeof customName === 'string' && customName.trim().slice(0, 48)) || parseDeviceLabel(userAgent);
+    const label = sanitizeDeviceName(customName) || parseDeviceLabel(userAgent, { deviceModel });
     const device = {
       id: deviceId,
       name: label,
@@ -327,6 +351,16 @@ export class AuthManager {
         online: onlineDeviceIds.has(d.id),
       }))
       .sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
+  }
+
+  renameDevice(deviceId, newName) {
+    const device = this.state.devices[deviceId];
+    if (!device) return false;
+    const clean = sanitizeDeviceName(newName);
+    if (!clean) return false;
+    device.name = clean;
+    this._save();
+    return true;
   }
 
   revokeDevice(deviceId) {

@@ -292,6 +292,7 @@ html, body {
   cursor: pointer;
 }
 .link-btn.danger { color: var(--lr-danger); }
+.link-btn.muted { color: var(--lr-fg-muted); }
 .link-btn:hover { text-decoration: underline; }
 
 .hint {
@@ -453,6 +454,32 @@ a.link-btn:hover {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
+}
+.device-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.device-edit-wrap {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.device-rename-input {
+  width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--lr-primary);
+  background: var(--lr-bg);
+  color: var(--lr-fg);
+  font-family: var(--lr-font);
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
 }
 .dev-dot {
   width: 7px;
