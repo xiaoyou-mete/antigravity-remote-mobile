@@ -40,7 +40,56 @@
   const MODEL_KEY = 'aglr_model';
   const COLLAPSED_GROUPS_KEY = 'aglr_collapsed_groups';
   const FEEDBACK_KEY = 'aglr_msg_feedback';
+  const SESSION_STORAGE_KEY = 'aglr_session_token';
   const MAX_FEEDBACK_ENTRIES = 200;
+
+  function getSavedSession() {
+    try {
+      return String(localStorage.getItem(SESSION_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function saveSession(token) {
+    if (!token) return;
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, token);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function clearSavedSession() {
+    try {
+      if (typeof localStorage.removeItem === 'function') {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+      } else {
+        localStorage.setItem(SESSION_STORAGE_KEY, '');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // Absorb ?session=... fallback from cookie-restricted WebViews and clean URL bar
+  try {
+    if (typeof location !== 'undefined' && location?.search) {
+      const sp = new URLSearchParams(location.search);
+      const urlSession = (sp.get('session') || '').trim();
+      if (urlSession) {
+        saveSession(urlSession);
+        sp.delete('session');
+        const nextSearch = sp.toString();
+        const nextUrl = (location.pathname || '/') + (nextSearch ? `?${nextSearch}` : '') + (location.hash || '');
+        if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+          history.replaceState(null, '', nextUrl);
+        }
+      }
+    }
+  } catch {
+    // ignore URL cleanup errors
+  }
 
   function loadFeedbackMap() {
     try {
@@ -119,6 +168,7 @@
     wsConnected: false,
     wsRunning: false,
     wsStatusKnown: false,
+    wsUseQueryAuth: false,
     reconnectTimer: null,
     reconnectDelay: 400,
     stickBottom: true,
@@ -215,6 +265,10 @@
       'Content-Type': 'application/json',
       ...(options.headers || {}),
     };
+    const savedSession = getSavedSession();
+    if (savedSession && !headers.Authorization && !headers.authorization) {
+      headers.Authorization = `Bearer ${savedSession}`;
+    }
     const res = await fetch(path, {
       cache: 'no-store',
       credentials: 'same-origin',
@@ -222,6 +276,7 @@
       headers,
     });
     if (res.status === 401) {
+      clearSavedSession();
       location.replace('/__aglr/pair');
       throw new Error('Unauthorized');
     }
@@ -518,8 +573,11 @@
     setStatusDot('ws-pill', 'connecting', t('连接中'));
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/api/conversations/${encodeURIComponent(cascadeId)}/ws`);
+    const savedSession = state.wsUseQueryAuth ? getSavedSession() : '';
+    const qs = savedSession ? `?session=${encodeURIComponent(savedSession)}` : '';
+    const ws = new WebSocket(`${proto}//${location.host}/api/conversations/${encodeURIComponent(cascadeId)}/ws${qs}`);
     state.ws = ws;
+    let opened = false;
 
     ws.onopen = () => {
       if (gen !== state.gen || state.ws !== ws) {
@@ -528,6 +586,7 @@
         } catch {}
         return;
       }
+      opened = true;
       state.wsConnected = true;
       state.reconnectDelay = 400;
       $('ws-banner')?.classList.add('hidden');
@@ -544,6 +603,12 @@
         return;
       }
 
+      if (msg.type === 'revoked') {
+        clearSavedSession();
+        closeWs();
+        location.replace('/__aglr/pair');
+        return;
+      }
       if (msg.type === 'ready') {
         if (typeof msg.running === 'boolean') {
           applyWsRunningState(msg.running);
@@ -580,11 +645,19 @@
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (gen !== state.gen) return;
       if (state.ws === ws) state.ws = null;
       state.wsConnected = false;
       state.wsStatusKnown = false;
+      if (ev && ev.code === 4401) {
+        clearSavedSession();
+        location.replace('/__aglr/pair');
+        return;
+      }
+      if (!opened && !state.wsUseQueryAuth && getSavedSession()) {
+        state.wsUseQueryAuth = true;
+      }
       setStatusDot('ws-pill', 'err', t('重连中'));
       $('ws-banner')?.classList.remove('hidden');
       const delay = state.reconnectDelay;
@@ -1063,7 +1136,10 @@
       danger: true,
     });
     if (!ok) return;
-    await fetch('/__aglr/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    const savedSession = getSavedSession();
+    const headers = savedSession ? { Authorization: `Bearer ${savedSession}` } : {};
+    await fetch('/__aglr/auth/logout', { method: 'POST', credentials: 'same-origin', headers }).catch(() => {});
+    clearSavedSession();
     location.replace('/__aglr/pair');
   });
 
@@ -1574,8 +1650,29 @@
     }
   });
 
+  async function ensureSessionBackup() {
+    if (getSavedSession()) return;
+    try {
+      const res = await fetch('/__aglr/auth/restore', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!res || !res.ok) return;
+      const data = typeof res.json === 'function' ? await res.json().catch(() => ({})) : {};
+      if (data?.ok && data.sessionToken) {
+        saveSession(data.sessionToken);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
   // Boot
   syncComposerActionState();
+  ensureSessionBackup();
   loadHealth();
   modelCtrl.loadModels();
   modelCtrl.loadQuota();

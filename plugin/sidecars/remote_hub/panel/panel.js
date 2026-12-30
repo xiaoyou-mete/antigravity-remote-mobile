@@ -11,9 +11,9 @@
     '局域网扫码配对二维码': 'LAN pairing QR code',
     '一次性配对码': 'One-time pairing code',
     '刷新二维码': 'Refresh QR code',
-    '复制地址': 'Copy URL',
-    '扫码连接后自动签发加密设备会话；二维码 2 分钟过期且扫一次即失效。':
-      'Scanning issues an encrypted device session automatically; the QR code expires in 2 minutes and becomes invalid after one scan.',
+    '复制配对链接': 'Copy pairing link',
+    '扫码或打开配对链接后自动签发加密设备会话；配对码 1 分钟过期且使用一次即失效。':
+      'Scanning or opening the pairing link issues an encrypted device session automatically; the code expires in 1 minute and becomes invalid after one use.',
     '未检测 Language Server 状态': 'Language Server status not checked',
     '待检测': 'Pending check',
     '插件内置直连桌面 App 的 Language Server，无需启动任何外部服务。':
@@ -65,7 +65,7 @@
     '在线移动连接': 'Online mobile connections',
     '{count} 台': '{count} device(s)',
     '二维码和配对码已刷新': 'QR code and pairing code refreshed',
-    '已复制 {url}': 'Copied {url}',
+    '已复制配对链接（1 分钟内有效）': 'Copied pairing link (valid for 1 min)',
     '局域网服务已开启': 'LAN service enabled',
     '已切换局域网 IP 为 {ip}': 'Switched LAN IP to {ip}',
     '连通成功 ({latency}ms)': 'Connected ({latency}ms)',
@@ -543,11 +543,21 @@
   });
 
   $('btn-copy').addEventListener('click', async () => {
+    if (!latestState) {
+      await refreshState();
+    } else if (latestState.pairing?.expiresAt && latestState.pairing.expiresAt <= Date.now() + 10_000) {
+      try {
+        const st = await apiPost('/api/panel/rotate');
+        render(st);
+      } catch {
+        await refreshState();
+      }
+    }
     if (!latestState) return;
-    const url = latestState.lan.baseUrl;
+    const url = latestState.lan.pairUrl || latestState.lan.baseUrl;
     try {
       await navigator.clipboard.writeText(url);
-      showToast(t('已复制 {url}', { url }));
+      showToast(t('已复制配对链接（1 分钟内有效）'));
     } catch {
       showToast(url);
     }

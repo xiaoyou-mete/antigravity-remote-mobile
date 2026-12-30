@@ -155,6 +155,53 @@ export function createRemoteHub({
     );
   }
 
+  async function handleRestoreSession(req, res, remoteIp) {
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+    let token = typeof body?.sessionToken === 'string' ? body.sessionToken.trim() : '';
+    if (!token && typeof body?.token === 'string') token = body.token.trim();
+    if (!token) {
+      const authHeader = String(req.headers.authorization || '');
+      if (authHeader.toLowerCase().startsWith('bearer ')) token = authHeader.slice(7).trim();
+    }
+    if (!token) {
+      const existing = auth.authenticateRequestDetailed(req, null, { cookieOnly: true });
+      if (existing) {
+        const refreshed = existing.refreshedSession || auth.issueSession(existing.device);
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            device: { id: existing.device.id, name: existing.device.name, ip: existing.device.ip },
+            sessionToken: refreshed.sessionToken,
+          },
+          { 'Set-Cookie': refreshed.cookieHeader }
+        );
+      }
+      return sendJson(res, 401, { ok: false, error: '缺少会话凭证，请重新配对' }, { 'Set-Cookie': auth.buildClearCookie() });
+    }
+
+    const result = auth.restoreSession({ token, ip: remoteIp });
+    if (!result.ok) {
+      return sendJson(res, result.status || 401, { ok: false, error: result.error }, { 'Set-Cookie': auth.buildClearCookie() });
+    }
+    return sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        device: { id: result.device.id, name: result.device.name, ip: result.device.ip },
+        sessionToken: result.sessionToken,
+      },
+      { 'Set-Cookie': result.cookieHeader }
+    );
+  }
+
   function serveBrainMedia(res, url, extraRoots = []) {
     const target = url.searchParams.get('path') || url.searchParams.get('uri') || '';
     const media = readImageFile(appDataDir, target, { extraRoots });
@@ -320,14 +367,25 @@ export function createRemoteHub({
       return sendGatewayPairPage(res);
     }
     if (method === 'GET' && pathname === '/__aglr/auth/me') {
-      const device = auth.authenticateRequest(req, url);
-      return sendJson(res, 200, {
-        authenticated: Boolean(device),
-        device: device ? { id: device.id, name: device.name, ip: device.ip } : null,
-      });
+      const cookieOnly = url.searchParams.get('cookieOnly') === '1';
+      const authResult = auth.authenticateRequestDetailed(req, url, { cookieOnly });
+      const extraHeaders = {};
+      const payload = {
+        authenticated: Boolean(authResult),
+        via: authResult?.via || null,
+        device: authResult ? { id: authResult.device.id, name: authResult.device.name, ip: authResult.device.ip } : null,
+      };
+      if (authResult?.refreshedSession) {
+        extraHeaders['Set-Cookie'] = authResult.refreshedSession.cookieHeader;
+        payload.sessionToken = authResult.refreshedSession.sessionToken;
+      }
+      return sendJson(res, 200, payload, extraHeaders);
     }
     if (method === 'POST' && pathname === '/__aglr/auth/exchange') {
       return handleExchangePairing(req, res, remoteIp);
+    }
+    if (method === 'POST' && pathname === '/__aglr/auth/restore') {
+      return handleRestoreSession(req, res, remoteIp);
     }
     if (method === 'POST' && pathname === '/__aglr/auth/logout') {
       const device = auth.authenticateRequest(req, url);
@@ -348,7 +406,8 @@ export function createRemoteHub({
       }
     }
 
-    const device = auth.authenticateRequest(req, url);
+    const authResult = auth.authenticateRequestDetailed(req, url);
+    const device = authResult?.device || null;
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       if (!device) {
         return sendJson(res, 401, { error: '未配对或登录已失效，请访问 /__aglr/pair 扫码配对' });
@@ -367,7 +426,11 @@ export function createRemoteHub({
 
     try {
       const html = readFileSync(join(__dirname, 'mobile', 'app.html'));
-      return sendText(res, 200, html, 'text/html; charset=utf-8');
+      const extraHeaders = { 'Cache-Control': 'no-store' };
+      if (authResult.refreshedSession) {
+        extraHeaders['Set-Cookie'] = authResult.refreshedSession.cookieHeader;
+      }
+      return sendText(res, 200, html, 'text/html; charset=utf-8', extraHeaders);
     } catch {
       return sendText(res, 500, 'Mobile UI page missing', 'text/plain; charset=utf-8');
     }

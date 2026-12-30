@@ -9,7 +9,7 @@ A pure-LAN mobile remote-control extension built for the **Antigravity desktop a
 - **Built-in, lifecycle-bound**: powered by the official `sidecar_sdk` (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`), so it follows the desktop app's lifecycle with zero third-party npm dependencies.
 - **Offline QR pairing + two-stage secure authentication**:
   - Renders an offline-generated SVG QR code and a 6-character fallback pairing code directly in the app's right-side aux pane;
-  - The QR code carries a one-time random token (valid for 120 seconds, invalidated immediately after scanning) in the URL `#fragment`, which is exchanged for an HMAC-signed `HttpOnly` device session;
+  - The QR code and pairing link carry a one-time random token (valid for 60 seconds, invalidated immediately after use) in the URL `#fragment`, which is exchanged for an HMAC-signed `HttpOnly` device session;
   - Automatically skips Clash/Surge `198.18.x.x` Fake-IP TUN virtual adapters, preferring real LAN IPs (such as `en0`), and only allows private LAN subnets by default;
   - The pane shows online phones in real time and supports kicking a single device or revoking all of them.
 - **Real-time direct connection to the Language Server**:

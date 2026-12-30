@@ -204,6 +204,7 @@
   <script>
     (() => {
       const STORAGE_KEY = 'aglr_lang';
+      const SESSION_STORAGE_KEY = 'aglr_session_token';
       const EN = {
         '切换语言': 'Switch language',
         'Antigravity 局域网远控': 'Antigravity LAN Remote',
@@ -215,6 +216,8 @@
         '纯局域网直连 · 零云端中转延迟': 'Direct LAN connection · no cloud relay latency',
         '配对失败，请重新扫码': 'Pairing failed, please scan again',
         '认证成功，正在进入会话…': 'Authenticated, entering chat…',
+        '正在恢复已配对会话…': 'Restoring paired session…',
+        '已恢复配对状态，正在进入会话…': 'Session restored, entering chat…',
         '无法连接电脑端网关，请确认手机与电脑在同一局域网':
           'Unable to reach the desktop gateway; make sure the phone and computer are on the same LAN',
         '正在完成扫码安全认证…': 'Completing QR security authentication…',
@@ -271,27 +274,126 @@
         msgEl.textContent = text;
       }
 
-      async function exchange(payload) {
+      function getSavedSession() {
+        try {
+          return String(localStorage.getItem(SESSION_STORAGE_KEY) || '').trim();
+        } catch {
+          return '';
+        }
+      }
+
+      function saveSession(token) {
+        if (!token) return;
+        try {
+          localStorage.setItem(SESSION_STORAGE_KEY, token);
+        } catch {}
+      }
+
+      function clearSavedSession() {
+        try {
+          localStorage.removeItem(SESSION_STORAGE_KEY);
+        } catch {
+          try {
+            localStorage.setItem(SESSION_STORAGE_KEY, '');
+          } catch {}
+        }
+      }
+
+      async function enterApp(sessionToken) {
+        if (sessionToken) saveSession(sessionToken);
+        try {
+          const check = await fetch('/__aglr/auth/me?cookieOnly=1', {
+            cache: 'no-store',
+            credentials: 'same-origin',
+          });
+          const checkData = await check.json().catch(() => ({}));
+          if (check.ok && checkData.authenticated) {
+            location.replace('/');
+            return;
+          }
+        } catch {}
+        if (sessionToken) {
+          location.replace('/?session=' + encodeURIComponent(sessionToken));
+        } else {
+          location.replace('/');
+        }
+      }
+
+      async function tryRestoreExistingSession({ silent = false } = {}) {
+        try {
+          const meRes = await fetch('/__aglr/auth/me?cookieOnly=1', {
+            cache: 'no-store',
+            credentials: 'same-origin',
+          });
+          const me = await meRes.json().catch(() => ({}));
+          if (meRes.ok && me.authenticated) {
+            if (me.sessionToken) saveSession(me.sessionToken);
+            location.replace('/');
+            return true;
+          }
+        } catch {}
+
+        const saved = getSavedSession();
+        if (!saved) return false;
+
+        if (!silent) {
+          submitBtn.disabled = true;
+          statusText.textContent = t('正在恢复已配对会话…');
+        }
+        let restored = false;
+        try {
+          const res = await fetch('/__aglr/auth/restore', {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionToken: saved }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            restored = true;
+            showMsg('ok', t('已恢复配对状态，正在进入会话…'));
+            await enterApp(data.sessionToken || saved);
+            return true;
+          }
+          if (res.status === 401) {
+            clearSavedSession();
+          }
+          return false;
+        } catch {
+          return false;
+        } finally {
+          if (!silent && !restored) {
+            submitBtn.disabled = false;
+            statusText.textContent = t('输入电脑端 LAN Remote 面板上的 6 位配对码，或直接扫码接入。');
+          }
+        }
+      }
+
+      async function exchange(payload, { silentError = false } = {}) {
         submitBtn.disabled = true;
         msgEl.className = 'msg';
         try {
           const res = await fetch('/__aglr/auth/exchange', {
             method: 'POST',
+            cache: 'no-store',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok) {
-            showMsg('error', data.error || t('配对失败，请重新扫码'));
-            return false;
+            const errMsg = data.error || t('配对失败，请重新扫码');
+            if (!silentError) showMsg('error', errMsg);
+            return { ok: false, error: errMsg };
           }
           showMsg('ok', t('认证成功，正在进入会话…'));
-          location.replace('/');
-          return true;
+          await enterApp(data.sessionToken || '');
+          return { ok: true };
         } catch {
-          showMsg('error', t('无法连接电脑端网关，请确认手机与电脑在同一局域网'));
-          return false;
+          const errMsg = t('无法连接电脑端网关，请确认手机与电脑在同一局域网');
+          if (!silentError) showMsg('error', errMsg);
+          return { ok: false, error: errMsg };
         } finally {
           submitBtn.disabled = false;
         }
@@ -301,11 +403,15 @@
       if (hashToken && /^[0-9a-f]{24,}$/i.test(hashToken)) {
         history.replaceState(null, '', '/__aglr/pair');
         statusText.textContent = t('正在完成扫码安全认证…');
-        exchange({ token: hashToken }).then((ok) => {
-          if (!ok) {
-            statusText.textContent = t('请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。');
-          }
+        exchange({ token: hashToken }, { silentError: true }).then(async (res) => {
+          if (res.ok) return;
+          const restored = await tryRestoreExistingSession({ silent: true });
+          if (restored) return;
+          showMsg('error', res.error || t('配对失败，请重新扫码'));
+          statusText.textContent = t('请输入电脑端 LAN Remote 面板上的 6 位配对码，或重新扫码。');
         });
+      } else {
+        tryRestoreExistingSession();
       }
 
       form.addEventListener('submit', (e) => {

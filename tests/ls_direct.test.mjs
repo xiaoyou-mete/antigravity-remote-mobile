@@ -640,4 +640,111 @@ export async function runLsDirectTests() {
       rmSync(appData, { recursive: true, force: true });
     }
   });
+
+  await test('Session persistence across sidecar restart: SameSite=Lax cookie, /__aglr/auth/restore fallback & revocation', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'aglr-persist-data-'));
+    const appData = mkdtempSync(join(tmpdir(), 'aglr-persist-brain-'));
+    let hub1 = null;
+    let hub2 = null;
+    try {
+      hub1 = createRemoteHub({
+        dataDir,
+        appDataDir: appData,
+        lsOptions: { daemonDirs: [], processScan: false },
+        listenHost: '127.0.0.1',
+        portOverride: 0,
+      });
+      const s1 = await hub1.startLanServer();
+      assert.equal(s1.ok, true);
+      const base1 = `http://127.0.0.1:${s1.port}`;
+      const token = hub1.getPanelState().lan.pairUrl.split('#')[1];
+
+      const pairRes = await fetch(`${base1}/__aglr/auth/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      assert.equal(pairRes.status, 200);
+      const setCookie = pairRes.headers.get('set-cookie') || '';
+      assert.ok(setCookie.includes('aglr_session='));
+      assert.ok(setCookie.includes('HttpOnly'));
+      assert.ok(setCookie.includes('SameSite=Lax'));
+      assert.ok(setCookie.includes('Expires='));
+      const pairData = await pairRes.json();
+      const cookie = `aglr_session=${encodeURIComponent(pairData.sessionToken)}`;
+
+      // Verify cookieOnly=1 distinguishes cookie auth from Bearer-only auth
+      const meCookie = await (await fetch(`${base1}/__aglr/auth/me?cookieOnly=1`, { headers: { Cookie: cookie } })).json();
+      assert.equal(meCookie.authenticated, true);
+      assert.equal(meCookie.via, 'cookie');
+      const meBearerWithCookieOnly = await (
+        await fetch(`${base1}/__aglr/auth/me?cookieOnly=1`, {
+          headers: { Authorization: `Bearer ${pairData.sessionToken}` },
+        })
+      ).json();
+      assert.equal(meBearerWithCookieOnly.authenticated, false);
+
+      // Simulate Antigravity quit & reopen: destroy hub1 and start hub2 on the same dataDir
+      await hub1.destroy();
+      hub1 = null;
+
+      hub2 = createRemoteHub({
+        dataDir,
+        appDataDir: appData,
+        lsOptions: { daemonDirs: [], processScan: false },
+        listenHost: '127.0.0.1',
+        portOverride: 0,
+      });
+      const s2 = await hub2.startLanServer();
+      assert.equal(s2.ok, true);
+      const base2 = `http://127.0.0.1:${s2.port}`;
+
+      // 1. Existing cookie authenticates GET / immediately after restart
+      const homeCookie = await fetch(`${base2}/`, { headers: { Cookie: cookie } });
+      assert.equal(homeCookie.status, 200);
+      assert.ok((await homeCookie.text()).includes('Antigravity LAN · 实时远控'));
+
+      // 2. Cookie dropped by mobile WebView -> POST /__aglr/auth/restore re-issues Set-Cookie
+      const restoreRes = await fetch(`${base2}/__aglr/auth/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionToken: pairData.sessionToken }),
+      });
+      assert.equal(restoreRes.status, 200);
+      const restoreCookie = restoreRes.headers.get('set-cookie') || '';
+      assert.ok(restoreCookie.includes('aglr_session='));
+      assert.ok(restoreCookie.includes('SameSite=Lax'));
+      assert.ok(restoreCookie.includes('Expires='));
+      const restoreData = await restoreRes.json();
+      assert.equal(restoreData.ok, true);
+      assert.equal(restoreData.device.id, pairData.device.id);
+      assert.ok(restoreData.sessionToken.startsWith('aglr.'));
+
+      // 3. Query fallback GET /?session=<token> serves app.html and also sets cookie
+      const queryHome = await fetch(`${base2}/?session=${encodeURIComponent(restoreData.sessionToken)}`);
+      assert.equal(queryHome.status, 200);
+      assert.ok((queryHome.headers.get('set-cookie') || '').includes('SameSite=Lax'));
+      assert.ok((await queryHome.text()).includes('Antigravity LAN · 实时远控'));
+
+      // 4. Pairing page includes auto-restore logic & EN copy
+      const pairPageHtml = await (await fetch(`${base2}/__aglr/pair`)).text();
+      assert.ok(pairPageHtml.includes('/__aglr/auth/restore'));
+      assert.ok(pairPageHtml.includes('aglr_session_token'));
+
+      // 5. Revoking device immediately invalidates restore & cookie
+      hub2.revokeDevice(pairData.device.id);
+      const revokedRestore = await fetch(`${base2}/__aglr/auth/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionToken: restoreData.sessionToken }),
+      });
+      assert.equal(revokedRestore.status, 401);
+      assert.ok((revokedRestore.headers.get('set-cookie') || '').includes('Max-Age=0'));
+    } finally {
+      if (hub1) await hub1.destroy();
+      if (hub2) await hub2.destroy();
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(appData, { recursive: true, force: true });
+    }
+  });
 }

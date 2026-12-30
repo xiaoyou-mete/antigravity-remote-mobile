@@ -9,7 +9,7 @@
 - **内置随 App 启停**：基于官方 `sidecar_sdk`（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`），与桌面 App 生命周期一致，零第三方 npm 依赖。
 - **离线二维码扫码 + 两段式安全认证**：
   - App 右侧辅助面板内直接渲染离线生成的 SVG 二维码与 6 位备用配对码；
-  - 二维码通过 URL `#fragment` 携带 120 秒一次性随机令牌（扫一次立即作废），换取 HMAC 签名 `HttpOnly` 设备会话；
+  - 二维码与配对链接通过 URL `#fragment` 携带 60 秒一次性随机令牌（使用一次立即作废），换取 HMAC 签名 `HttpOnly` 设备会话；
   - 自动跳过 Clash/Surge `198.18.x.x` Fake-IP TUN 虚拟网卡，优先选择真实局域网 IP（如 `en0`），默认仅放行私有局域网网段；
   - 面板实时展示在线手机并支持一键踢出或全部吊销。
 - **实时直连 Language Server**：

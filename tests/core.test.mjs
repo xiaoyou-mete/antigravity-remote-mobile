@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AuthManager } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
+import { AuthManager, parseCookies } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
 import {
   parseCommandCandidate,
   parsePsCandidates,
@@ -134,6 +134,8 @@ function run(argv) {
       const auth = new AuthManager(dir, { onRevoke: (ids) => revokedEvents.push(...ids) });
       const pair1 = auth.getPairingInfo();
       assert.equal(pair1.pin.length, 6);
+      assert.equal(pair1.expiresAt - pair1.createdAt, 60 * 1000);
+      assert.ok(pair1.remainingSec > 0 && pair1.remainingSec <= 60);
 
       const ex1 = auth.exchangePairing({
         token: pair1.token,
@@ -143,6 +145,15 @@ function run(argv) {
       assert.equal(ex1.ok, true);
       assert.ok(ex1.sessionToken.startsWith('aglr.'));
       assert.ok(ex1.cookieHeader.includes('HttpOnly'));
+      assert.ok(ex1.cookieHeader.includes('SameSite=Lax'));
+      assert.ok(ex1.cookieHeader.includes('Expires='));
+      assert.ok(auth.buildClearCookie().includes('SameSite=Lax'));
+      assert.ok(auth.buildClearCookie().includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'));
+
+      // Malformed unrelated cookies must not break parseCookies
+      const parsedCookies = parseCookies(`bad=%E0%A4%A; aglr_session=${encodeURIComponent(ex1.sessionToken)}`);
+      assert.equal(parsedCookies.aglr_session, ex1.sessionToken);
+      assert.equal(parsedCookies.bad, '%E0%A4%A');
 
       const replay = auth.exchangePairing({ token: pair1.token, ip: '192.168.3.50', userAgent: 'x' });
       assert.equal(replay.ok, false);
@@ -151,18 +162,50 @@ function run(argv) {
       assert.ok(verified);
       assert.equal(verified.device.id, ex1.device.id);
 
+      // Restart persistence: new AuthManager instance reading same dataDir preserves secret & devices
+      const restartedAuth = new AuthManager(dir, { onRevoke: (ids) => revokedEvents.push(...ids) });
+      const verifiedAfterRestart = restartedAuth.verifySessionToken(ex1.sessionToken);
+      assert.ok(verifiedAfterRestart);
+      assert.equal(verifiedAfterRestart.device.id, ex1.device.id);
+
+      const cookieDetailed = restartedAuth.authenticateRequestDetailed(
+        { headers: { cookie: `aglr_session=${encodeURIComponent(ex1.sessionToken)}` }, socket: { remoteAddress: '192.168.3.50' } },
+        null,
+        { cookieOnly: true }
+      );
+      assert.ok(cookieDetailed && cookieDetailed.via === 'cookie' && cookieDetailed.refreshedSession === null);
+
+      const bearerOnlyBlockedByCookieOnly = restartedAuth.authenticateRequestDetailed(
+        { headers: { authorization: `Bearer ${ex1.sessionToken}` }, socket: { remoteAddress: '192.168.3.50' } },
+        null,
+        { cookieOnly: true }
+      );
+      assert.equal(bearerOnlyBlockedByCookieOnly, null);
+
+      const bearerDetailed = restartedAuth.authenticateRequestDetailed(
+        { headers: { authorization: `Bearer ${ex1.sessionToken}` }, socket: { remoteAddress: '192.168.3.50' } },
+        null
+      );
+      assert.ok(bearerDetailed && bearerDetailed.via === 'bearer' && bearerDetailed.refreshedSession);
+
+      const restored = restartedAuth.restoreSession({ token: ex1.sessionToken, ip: '192.168.3.51' });
+      assert.equal(restored.ok, true);
+      assert.equal(restored.device.id, ex1.device.id);
+      assert.ok(restored.cookieHeader.includes('SameSite=Lax'));
+
       for (let i = 0; i < 5; i++) {
-        const bad = auth.exchangePairing({ pin: '000000', ip: '192.168.3.99', userAgent: 'x' });
+        const bad = restartedAuth.exchangePairing({ pin: '000000', ip: '192.168.3.99', userAgent: 'x' });
         assert.equal(bad.ok, false);
         assert.equal(bad.status, 401);
       }
-      const throttled = auth.exchangePairing({ pin: '000000', ip: '192.168.3.99', userAgent: 'x' });
+      const throttled = restartedAuth.exchangePairing({ pin: '000000', ip: '192.168.3.99', userAgent: 'x' });
       assert.equal(throttled.ok, false);
       assert.equal(throttled.status, 429);
 
-      assert.equal(auth.revokeDevice(ex1.device.id), true);
+      assert.equal(restartedAuth.revokeDevice(ex1.device.id), true);
       assert.deepEqual(revokedEvents, [ex1.device.id]);
-      assert.equal(auth.verifySessionToken(ex1.sessionToken), null);
+      assert.equal(restartedAuth.verifySessionToken(ex1.sessionToken), null);
+      assert.equal(restartedAuth.restoreSession({ token: restored.sessionToken, ip: '192.168.3.51' }).ok, false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

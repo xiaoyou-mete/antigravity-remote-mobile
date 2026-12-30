@@ -1,6 +1,6 @@
 /**
  * Two-stage LAN authentication and device session manager:
- *  1. Short-lived single-use QR pairing token (120s TTL) + 6-digit manual PIN
+ *  1. Short-lived single-use QR pairing token (60s TTL) + 6-digit manual PIN
  *     with brute-force rate limiting.
  *  2. Exchange for an HMAC-SHA256 signed revocable device session stored in an
  *     HttpOnly cookie (and accepted via Bearer header / WS query fallback).
@@ -11,8 +11,9 @@ import { join } from 'node:path';
 import { atomicWriteJson, normalizeIp } from './network.mjs';
 
 const COOKIE_NAME = 'aglr_session';
-const PAIR_TTL_MS = 120 * 1000;
+const PAIR_TTL_MS = 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // 1 day rolling cookie renewal
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_WINDOW_MS = 60 * 1000;
 
@@ -57,7 +58,12 @@ export function parseCookies(cookieHeader) {
     if (eq <= 0) continue;
     const k = part.slice(0, eq).trim();
     const v = part.slice(eq + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -184,17 +190,45 @@ export class AuthManager {
     this.state.devices[deviceId] = device;
     this._save();
 
-    const sessionToken = this._signSession({
-      did: deviceId,
-      iat: now,
-      exp: now + SESSION_TTL_MS,
-    });
+    const { sessionToken, cookieHeader } = this.issueSession(device, now);
 
     return {
       ok: true,
       device,
       sessionToken,
-      cookieHeader: this.buildSessionCookie(sessionToken),
+      cookieHeader,
+    };
+  }
+
+  issueSession(device, now = Date.now()) {
+    const sessionToken = this._signSession({
+      did: device.id,
+      iat: now,
+      exp: now + SESSION_TTL_MS,
+    });
+    return {
+      sessionToken,
+      cookieHeader: this.buildSessionCookie(sessionToken, now),
+    };
+  }
+
+  restoreSession({ token, ip } = {}) {
+    const verified = this.verifySessionToken(token);
+    if (!verified) {
+      return { ok: false, status: 401, error: '配对状态已失效或已被电脑端移除，请重新配对' };
+    }
+    const now = Date.now();
+    const cleanIp = normalizeIp(ip);
+    verified.device.lastSeenAt = now;
+    if (cleanIp) verified.device.ip = cleanIp;
+    this._save();
+
+    const { sessionToken, cookieHeader } = this.issueSession(verified.device, now);
+    return {
+      ok: true,
+      device: verified.device,
+      sessionToken,
+      cookieHeader,
     };
   }
 
@@ -226,16 +260,23 @@ export class AuthManager {
     return { device, payload };
   }
 
-  authenticateRequest(req, urlObj) {
+  authenticateRequestDetailed(req, urlObj, { cookieOnly = false } = {}) {
     const cookies = parseCookies(req.headers.cookie);
     let token = cookies[COOKIE_NAME] || '';
-    if (!token) {
+    let via = token ? 'cookie' : '';
+
+    if (!token && !cookieOnly) {
       const auth = String(req.headers.authorization || '');
-      if (auth.toLowerCase().startsWith('bearer ')) token = auth.slice(7).trim();
+      if (auth.toLowerCase().startsWith('bearer ')) {
+        token = auth.slice(7).trim();
+        if (token) via = 'bearer';
+      }
     }
-    if (!token && urlObj) {
+    if (!token && !cookieOnly && urlObj) {
       token = urlObj.searchParams.get('session') || '';
+      if (token) via = 'query';
     }
+
     const verified = this.verifySessionToken(token);
     if (!verified) return null;
 
@@ -246,16 +287,33 @@ export class AuthManager {
       if (ip) verified.device.ip = ip;
       this._save();
     }
-    return verified.device;
+
+    const iat = Number(verified.payload.iat);
+    const shouldRefreshCookie =
+      via !== 'cookie' || !Number.isFinite(iat) || now - iat >= SESSION_REFRESH_INTERVAL_MS;
+    const refreshedSession = shouldRefreshCookie ? this.issueSession(verified.device, now) : null;
+
+    return {
+      device: verified.device,
+      payload: verified.payload,
+      via,
+      refreshedSession,
+    };
   }
 
-  buildSessionCookie(sessionToken) {
+  authenticateRequest(req, urlObj) {
+    const res = this.authenticateRequestDetailed(req, urlObj);
+    return res ? res.device : null;
+  }
+
+  buildSessionCookie(sessionToken, now = Date.now()) {
     const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
-    return `${COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}`;
+    const expires = new Date(now + SESSION_TTL_MS).toUTCString();
+    return `${COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}; Expires=${expires}`;
   }
 
   buildClearCookie() {
-    return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+    return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
   }
 
   listDevices(onlineDeviceIds = new Set()) {
