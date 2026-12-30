@@ -18,6 +18,8 @@
   --primary-solid: #e3e3e3;
   --primary-solid-fg: #131314;
   --primary-soft: rgba(138, 180, 248, 0.14);
+  --status-blue: #60a5fa;
+  --status-blue-halo: rgba(96, 165, 250, 0.22);
   --ok: #34a853;
   --warn: #e3a008;
   --danger: #ea4335;
@@ -59,6 +61,8 @@
   --primary-solid: #1f1f1f;
   --primary-solid-fg: #ffffff;
   --primary-soft: rgba(26, 115, 232, 0.1);
+  --status-blue: #2563eb;
+  --status-blue-halo: rgba(37, 99, 235, 0.14);
   --ok: #188038;
   --warn: #c57600;
   --danger: #d93025;
@@ -550,6 +554,8 @@ select {
 }
 
 .conv-name {
+  flex: 1;
+  min-width: 0;
   font-size: 14.5px;
   font-weight: 500;
   color: var(--fg);
@@ -562,6 +568,96 @@ select {
   font-weight: 600;
 }
 
+.conv-status-slot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 4px;
+}
+
+.conv-status-slot.is-waiting,
+.ws-group-status.is-waiting {
+  color: var(--fg-2);
+}
+
+.conv-badge-dot {
+  fill: var(--status-blue);
+}
+
+.conv-unread-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--status-blue-halo);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.conv-unread-dot::after {
+  content: '';
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  background: var(--status-blue);
+}
+
+.conv-unread-dot.sm {
+  width: 15px;
+  height: 15px;
+}
+
+.conv-unread-dot.sm::after {
+  width: 6px;
+  height: 6px;
+}
+
+.conv-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.8px solid var(--border);
+  border-top-color: var(--status-blue);
+  animation: aglr-spin 0.85s linear infinite;
+  flex: none;
+}
+
+.conv-spinner.sm {
+  width: 13px;
+  height: 13px;
+  border-width: 1.6px;
+}
+
+@keyframes aglr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.conv-time {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ws-group-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.ws-group-status.is-waiting svg {
+  width: 16px;
+  height: 16px;
+}
+
 .conv-foot {
   margin-top: 2px;
   display: flex;
@@ -571,9 +667,26 @@ select {
   color: var(--fg-muted);
 }
 
-.conv-run-label {
-  color: var(--primary);
+.conv-run-label,
+.conv-wait-label {
+  color: var(--status-blue);
   font-weight: 500;
+}
+
+#btn-back {
+  position: relative;
+}
+
+.back-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-blue);
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
 }
 
 .conv-meta-sep {

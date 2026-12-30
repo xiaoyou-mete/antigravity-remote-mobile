@@ -5,7 +5,7 @@
 (() => {
   const AGLR = (window.AGLR = window.AGLR || {});
   const { SVG_ICONS } = AGLR;
-  const { baseName, shortDirPath, formatRel } = AGLR.utils;
+  const { baseName, shortDirPath, formatRel, formatCompactRel } = AGLR.utils;
   const t = (key, vars) => {
     if (AGLR.i18n) return AGLR.i18n.t(key, vars);
     if (!vars) return key;
@@ -16,6 +16,20 @@
   const GROUP_EXPAND_STEP = 10;
   const INITIAL_VISIBLE_GROUPS = 6;
   const OTHER_GROUP_NAME = '其他会话';
+
+  function isWaitingSummary(summary) {
+    return Boolean(
+      summary?.waitingForUser === true ||
+        (typeof summary?.status === 'string' && summary.status.includes('WAITING'))
+    );
+  }
+
+  function getConversationIndicator(id, summary, unreadIds = null) {
+    if (isWaitingSummary(summary)) return 'waiting';
+    if (summary?.status === 'CASCADE_RUN_STATUS_RUNNING') return 'running';
+    if (unreadIds && typeof unreadIds.has === 'function' && unreadIds.has(id)) return 'unread';
+    return 'idle';
+  }
 
   function isVisibleConversation(id, summary, activeId = '') {
     if (!summary || typeof summary !== 'object') return false;
@@ -38,7 +52,7 @@
     if (rootId && rootId !== id) return false;
 
     const title = typeof summary.summary === 'string' ? summary.summary.trim() : '';
-    const running = summary.status === 'CASCADE_RUN_STATUS_RUNNING';
+    const running = summary.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaitingSummary(summary);
     if (!title && !running && id !== activeId) return false;
     return true;
   }
@@ -69,7 +83,7 @@
     return OTHER_GROUP_NAME;
   }
 
-  function groupConversations(entries) {
+  function groupConversations(entries, unreadIds = null) {
     const map = new Map();
     for (const entry of Array.isArray(entries) ? entries : []) {
       const name = extractWorkspaceGroupName(entry.summary);
@@ -84,6 +98,9 @@
     const groups = [];
     for (const [name, list] of map.entries()) {
       list.sort((a, b) => {
+        const aWait = isWaitingSummary(a.summary) ? 1 : 0;
+        const bWait = isWaitingSummary(b.summary) ? 1 : 0;
+        if (aWait !== bWait) return bWait - aWait;
         const aRun = a.summary?.status === 'CASCADE_RUN_STATUS_RUNNING' ? 1 : 0;
         const bRun = b.summary?.status === 'CASCADE_RUN_STATUS_RUNNING' ? 1 : 0;
         if (aRun !== bRun) return bRun - aRun;
@@ -99,11 +116,16 @@
       const workspaceUri =
         list.find((c) => typeof c.summary?.workspaces?.[0]?.workspaceFolderAbsoluteUri === 'string')?.summary
           ?.workspaces?.[0]?.workspaceFolderAbsoluteUri || '';
+      const hasWaiting = list.some((c) => isWaitingSummary(c.summary));
+      const hasRunning = list.some((c) => c.summary?.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaitingSummary(c.summary));
+      const hasUnread = list.some((c) => getConversationIndicator(c.id, c.summary, unreadIds) === 'unread');
       groups.push({
         name,
         workspaceUri,
         items: list,
-        hasRunning: list.some((c) => c.summary?.status === 'CASCADE_RUN_STATUS_RUNNING'),
+        hasWaiting,
+        hasRunning,
+        hasUnread,
         latestTs,
       });
     }
@@ -111,6 +133,7 @@
     groups.sort((a, b) => {
       if (a.name === OTHER_GROUP_NAME && b.name !== OTHER_GROUP_NAME) return 1;
       if (a.name !== OTHER_GROUP_NAME && b.name === OTHER_GROUP_NAME) return -1;
+      if (a.hasWaiting !== b.hasWaiting) return a.hasWaiting ? -1 : 1;
       if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1;
       return b.latestTs - a.latestTs || a.name.localeCompare(b.name);
     });
@@ -118,24 +141,64 @@
   }
 
   function createSidebarRenderer({ state, $, esc }) {
+    function renderStatusSlot(indicator, summary) {
+      if (indicator === 'waiting') {
+        return `<span class="conv-status-slot is-waiting" title="${esc(t('等待审批'))}" aria-label="${esc(t('等待审批'))}">${SVG_ICONS.waitingApproval}</span>`;
+      }
+      if (indicator === 'unread') {
+        return `<span class="conv-status-slot is-unread" title="${esc(t('有新回复'))}" aria-label="${esc(t('有新回复'))}"><span class="conv-unread-dot"></span></span>`;
+      }
+      if (indicator === 'running') {
+        return `<span class="conv-status-slot is-running" title="${esc(t('运行中'))}" aria-label="${esc(t('运行中'))}"><span class="conv-spinner"></span></span>`;
+      }
+      const compactTime = formatCompactRel ? formatCompactRel(summary.lastModifiedTime) : formatRel(summary.lastModifiedTime);
+      return compactTime ? `<span class="conv-status-slot is-time"><span class="conv-time">${esc(compactTime)}</span></span>` : '';
+    }
+
+    function renderGroupCollapsedStatus(grp) {
+      if (grp.hasWaiting) {
+        return `<span class="ws-group-status is-waiting" title="${esc(t('等待审批'))}" aria-label="${esc(t('等待审批'))}">${SVG_ICONS.waitingApproval}</span>`;
+      }
+      if (grp.hasRunning) {
+        return `<span class="ws-group-status is-running" title="${esc(t('运行中'))}" aria-label="${esc(t('运行中'))}"><span class="conv-spinner sm"></span></span>`;
+      }
+      if (grp.hasUnread) {
+        return `<span class="ws-group-status is-unread" title="${esc(t('有新回复'))}" aria-label="${esc(t('有新回复'))}"><span class="conv-unread-dot sm"></span></span>`;
+      }
+      return '';
+    }
+
     function renderConversationCard({ id, summary }) {
       const active = id === state.activeId;
-      const running = summary.status === 'CASCADE_RUN_STATUS_RUNNING';
+      const indicator = getConversationIndicator(id, summary, state.unreadIds);
       const rawTitle = summary.summary || '';
       const title = !rawTitle || rawTitle === '新会话' || rawTitle === 'New chat' ? t('新会话') : rawTitle;
+      const statusHtml = renderStatusSlot(indicator, summary);
+      const stepCount = typeof summary.stepCount === 'number' && summary.stepCount > 0 ? summary.stepCount : 0;
       const rel = formatRel(summary.lastModifiedTime);
+
+      const footParts = [];
+      if (indicator === 'waiting') {
+        footParts.push(`<span class="conv-wait-label">${esc(t('等待审批'))}</span>`);
+      } else if (indicator === 'running') {
+        footParts.push('<span class="conv-run-label">Working</span>');
+      } else if (indicator === 'unread' && rel) {
+        footParts.push(`<span>${esc(rel)}</span>`);
+      }
+      if (stepCount > 0) {
+        if (footParts.length > 0) footParts.push('<span class="conv-meta-sep">·</span>');
+        footParts.push(`<span>${esc(t('{count} 步', { count: stepCount }))}</span>`);
+      }
+
       return `
-        <div class="conv-item${active ? ' active' : ''}" data-conv-id="${esc(id)}" role="listitem">
+        <div class="conv-item${active ? ' active' : ''}" data-conv-id="${esc(id)}" data-conv-status="${indicator}" role="listitem">
           <div class="conv-main">
             <div class="conv-top">
-              ${running ? '<span class="run-dot"></span>' : ''}
               ${summary.pinned ? `<span class="pin-ic" title="${esc(t('已置顶'))}">${SVG_ICONS.pin}</span>` : ''}
               <span class="conv-name">${esc(title)}</span>
+              ${statusHtml}
             </div>
-            <div class="conv-foot">
-              ${running ? '<span class="conv-run-label">Working</span>' : rel ? `<span>${esc(rel)}</span>` : ''}
-              ${typeof summary.stepCount === 'number' && summary.stepCount > 0 ? `<span class="conv-meta-sep">·</span><span>${esc(t('{count} 步', { count: summary.stepCount }))}</span>` : ''}
-            </div>
+            ${footParts.length ? `<div class="conv-foot">${footParts.join('')}</div>` : ''}
           </div>
           <button type="button" class="conv-more" data-del-id="${esc(id)}" title="${esc(t('删除会话'))}" aria-label="${esc(t('删除会话'))}">${SVG_ICONS.trash}</button>
         </div>`;
@@ -147,7 +210,9 @@
       const q = state.search.trim().toLowerCase();
       const isFiltering = Boolean(q || state.filter === 'running');
       const items = state.conversations.filter(({ id, summary }) => {
-        if (state.filter === 'running' && summary.status !== 'CASCADE_RUN_STATUS_RUNNING') return false;
+        if (state.filter === 'running' && summary.status !== 'CASCADE_RUN_STATUS_RUNNING' && !isWaitingSummary(summary)) {
+          return false;
+        }
         if (q) {
           const ws = extractWorkspaceGroupName(summary);
           const hay = `${summary.summary || ''} ${summary.projectName || ''} ${ws} ${id}`.toLowerCase();
@@ -161,7 +226,7 @@
         return;
       }
 
-      const allGroups = groupConversations(items);
+      const allGroups = groupConversations(items, state.unreadIds);
       const visibleGroups =
         isFiltering || state.showAllGroups || allGroups.length <= INITIAL_VISIBLE_GROUPS
           ? allGroups
@@ -205,7 +270,7 @@
                   <span class="ws-group-chevron" aria-hidden="true">${SVG_ICONS.chevron}</span>
                   <span class="ws-group-ic" aria-hidden="true">${SVG_ICONS.folder}</span>
                   <span class="ws-group-name">${esc(displayName)}</span>
-                  ${isCollapsed && grp.hasRunning ? '<span class="run-dot"></span>' : ''}
+                  ${isCollapsed ? renderGroupCollapsedStatus(grp) : ''}
                   <span class="ws-group-count">${total}</span>
                 </button>
                 ${
@@ -419,6 +484,8 @@
     GROUP_PREVIEW_COUNT,
     GROUP_EXPAND_STEP,
     INITIAL_VISIBLE_GROUPS,
+    isWaitingSummary,
+    getConversationIndicator,
     isVisibleConversation,
     extractWorkspaceGroupName,
     groupConversations,

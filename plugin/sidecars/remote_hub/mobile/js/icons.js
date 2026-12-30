@@ -89,6 +89,8 @@
       '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.2" y="7.2" width="9.6" height="6.3" rx="1.5"/><path d="M5.2 7.2V5a2.8 2.8 0 0 1 5.6 0v2.2"/></svg>',
     question:
       '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.4"/><circle cx="8" cy="11.6" r="0.5" fill="currentColor"/></svg>',
+    waitingApproval:
+      '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true"><path d="M16.39 9.28A7 7 0 1 1 10.96 3.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M7.65 8.55a1.95 1.95 0 1 1 2.72 1.79c-.56.25-.87.62-.87 1.28" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.5" cy="14" r="0.85" fill="currentColor"/><circle cx="15.8" cy="4.3" r="2.6" class="conv-badge-dot"/></svg>',
     spark:
       '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5L8 2z"/></svg>',
     trash:
@@ -109,6 +111,17 @@
     if (diff < 3600) return t('{n}分钟前', { n: Math.floor(diff / 60) });
     if (diff < 86400) return t('{n}小时前', { n: Math.floor(diff / 3600) });
     return t('{n}天前', { n: Math.floor(diff / 86400) });
+  }
+
+  function formatCompactRel(iso) {
+    if (!iso) return '';
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return '';
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diff < 60) return '1m';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+    return `${Math.floor(diff / 86400)}d`;
   }
 
   function baseName(uri) {
@@ -181,6 +194,7 @@
   AGLR.renderModelBrandIcon = renderModelBrandIcon;
   AGLR.utils = {
     formatRel,
+    formatCompactRel,
     baseName,
     shortDirPath,
     textFromItems,

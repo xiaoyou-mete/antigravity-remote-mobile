@@ -313,8 +313,19 @@ export async function runLsDirectTests() {
       const convs = await apiJson('/api/conversations');
       assert.equal(convs.data.trajectorySummaries[cascadeId].summary, 'Mock Session');
       assert.equal(convs.data.trajectorySummaries[cascadeId].status, 'CASCADE_RUN_STATUS_RUNNING');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].waitingForUser, false);
       assert.equal(convs.data.trajectorySummaries['subagent-unnamed-1'], undefined);
       assert.equal(convs.data.trajectorySummaries['subagent-child-2'], undefined);
+
+      // Waiting approval tail step sets waitingForUser=true on conversation summary
+      ls.steps.push({
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        runCommand: { proposedCommandLine: 'npm test' },
+      });
+      const convsWaiting = await apiJson('/api/conversations');
+      assert.equal(convsWaiting.data.trajectorySummaries[cascadeId].waitingForUser, true);
+      ls.steps.pop();
 
       const all = await apiJson(`/api/conversations/${cascadeId}/steps?offset=0`);
       assert.equal(all.data.steps.length, 5);

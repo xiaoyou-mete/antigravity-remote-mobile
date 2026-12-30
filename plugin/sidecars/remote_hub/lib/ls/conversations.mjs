@@ -20,6 +20,17 @@ import { findNextValidOffset, normalizeWorkspaceId, servesAllProjects, uriToWork
 export const MAX_STEPS_LIMIT = 500;
 export const MAX_TOTAL_CONVERSATIONS = 100;
 export const RUNNING_STATUS = 'CASCADE_RUN_STATUS_RUNNING';
+export const WAITING_STEP_STATUS = 'CORTEX_STEP_STATUS_WAITING';
+const WAITING_PROBE_TAIL = 20;
+const MAX_WAITING_PROBES = 10;
+
+function isWaitingRunStatus(status) {
+  return typeof status === 'string' && status.includes('WAITING');
+}
+
+function hasWaitingStep(steps) {
+  return Array.isArray(steps) && steps.some((step) => step && step.status === WAITING_STEP_STATUS);
+}
 
 function parseConversationTime(value) {
   if (typeof value === 'number') return value;
@@ -54,7 +65,7 @@ export function isHiddenTrajectorySummary(id, summary) {
   if (rootId && rootId !== id) return true;
 
   const title = typeof summary.summary === 'string' ? summary.summary.trim() : '';
-  const running = summary.status === RUNNING_STATUS;
+  const running = summary.status === RUNNING_STATUS || isWaitingRunStatus(summary.status);
   if (!title && !running) return true;
   return false;
 }
@@ -97,6 +108,53 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
       }
       if (failed > 0) logger.warn?.(`[ls-api] warm-up: ${failed} conversation(s) could not be loaded`);
     })();
+  }
+
+  async function probeWaitingForUser(cascadeId, summary) {
+    if (!summary || summary._diskOnly) return false;
+    if (summary.waitingForUser === true || isWaitingRunStatus(summary.status)) return true;
+
+    const total = typeof summary.stepCount === 'number' && summary.stepCount > 0 ? summary.stepCount : 0;
+    let offset = total > 0 ? Math.max(0, total - WAITING_PROBE_TAIL) : 0;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const data = await router.rpcForConversation(
+          'GetCascadeTrajectorySteps',
+          cascadeId,
+          { cascadeId, stepOffset: offset },
+          undefined,
+          true
+        );
+        return hasWaitingStep(data?.steps);
+      } catch (err) {
+        const badOffset = oversizedStepOffset(err);
+        if (badOffset >= 0 && badOffset + 1 > offset && (total === 0 || badOffset + 1 < total)) {
+          offset = badOffset + 1;
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function enrichWaitingStates(summariesMap) {
+    const targets = Object.entries(summariesMap)
+      .filter(
+        ([, summary]) =>
+          summary && !summary._diskOnly && (summary.status === RUNNING_STATUS || isWaitingRunStatus(summary.status))
+      )
+      .sort((a, b) => parseConversationTime(b[1].lastModifiedTime) - parseConversationTime(a[1].lastModifiedTime))
+      .slice(0, MAX_WAITING_PROBES);
+
+    if (targets.length === 0) return;
+
+    await Promise.allSettled(
+      targets.map(async ([id, summary]) => {
+        summary.waitingForUser = await probeWaitingForUser(id, summary);
+      })
+    );
   }
 
   async function listConversations() {
@@ -193,6 +251,7 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
         }
       }
       if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+      await enrichWaitingStates(finalMerged);
       return { trajectorySummaries: finalMerged };
     }
 
@@ -238,6 +297,7 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
       if (candidate.summary._diskOnly) diskOnlyIds.push(candidate.id);
     }
     if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+    await enrichWaitingStates(finalMerged);
 
     return { trajectorySummaries: finalMerged };
   }

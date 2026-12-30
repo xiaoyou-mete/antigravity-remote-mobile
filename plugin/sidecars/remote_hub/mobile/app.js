@@ -21,6 +21,8 @@
   const {
     GROUP_PREVIEW_COUNT,
     GROUP_EXPAND_STEP,
+    isWaitingSummary,
+    getConversationIndicator,
     isVisibleConversation,
     createWorkspacePickerController,
     createSidebarRenderer,
@@ -40,8 +42,12 @@
   const MODEL_KEY = 'aglr_model';
   const COLLAPSED_GROUPS_KEY = 'aglr_collapsed_groups';
   const FEEDBACK_KEY = 'aglr_msg_feedback';
+  const SEEN_CONV_KEY = 'aglr_conv_seen';
+  const UNREAD_CONV_KEY = 'aglr_conv_unread';
   const SESSION_STORAGE_KEY = 'aglr_session_token';
   const MAX_FEEDBACK_ENTRIES = 200;
+  const MAX_SEEN_ENTRIES = 200;
+  const MAX_UNREAD_ENTRIES = 100;
 
   function getSavedSession() {
     try {
@@ -132,6 +138,53 @@
     }
   }
 
+  function loadSeenMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEEN_CONV_KEY) || '{}');
+      const map = new Map();
+      if (raw && typeof raw === 'object') {
+        for (const [id, entry] of Object.entries(raw)) {
+          if (!id || !entry || typeof entry !== 'object') continue;
+          const ts = Number(entry.ts || 0);
+          const steps = Number(entry.steps || 0);
+          if (Number.isFinite(ts) && Number.isFinite(steps)) {
+            map.set(id, { ts, steps });
+          }
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  function saveSeenMap(map) {
+    try {
+      const entries = [...map.entries()].slice(-MAX_SEEN_ENTRIES);
+      localStorage.setItem(SEEN_CONV_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function loadUnreadSet() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(UNREAD_CONV_KEY) || '[]');
+      return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveUnreadSet(set) {
+    try {
+      const items = [...set].slice(-MAX_UNREAD_ENTRIES);
+      localStorage.setItem(UNREAD_CONV_KEY, JSON.stringify(items));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
   const state = {
     conversations: [],
     workspaces: [],
@@ -178,6 +231,10 @@
     askDrafts: new Map(),
     rawTextByKey: new Map(),
     feedbackByKey: loadFeedbackMap(),
+    seenById: loadSeenMap(),
+    unreadIds: loadUnreadSet(),
+    prevStatusById: new Map(),
+    listPollTimer: null,
     renderScheduled: false,
     streamObserver: null,
     gen: 0,
@@ -302,6 +359,113 @@
     if (txt && titleText) txt.textContent = titleText;
   }
 
+  function isNarrowViewport() {
+    try {
+      return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 820px)').matches
+        : false;
+    } catch {
+      return false;
+    }
+  }
+
+  function isViewingConversation(id) {
+    if (!id || state.activeId !== id) return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    if (isNarrowViewport() && !$('view-app')?.classList?.contains('in-chat')) return false;
+    return true;
+  }
+
+  function markConversationSeen(id, summary, { stepsOverride = 0, nowFallback = false } = {}) {
+    if (!id) return false;
+    let changed = false;
+    if (state.unreadIds.delete(id)) {
+      changed = true;
+      saveUnreadSet(state.unreadIds);
+    }
+    const prev = state.seenById.get(id) || { ts: 0, steps: 0 };
+    const parsedTs = Date.parse(summary?.lastModifiedTime || '') || 0;
+    const nextTs = Math.max(prev.ts, parsedTs, nowFallback ? Date.now() : 0);
+    const nextSteps = Math.max(prev.steps, Number(summary?.stepCount || 0), Number(stepsOverride || 0));
+    if (nextTs !== prev.ts || nextSteps !== prev.steps || !state.seenById.has(id)) {
+      state.seenById.set(id, { ts: nextTs, steps: nextSteps });
+      saveSeenMap(state.seenById);
+      changed = true;
+    }
+    return changed;
+  }
+
+  function updateBackButtonBadge() {
+    const badge = $('back-badge');
+    const backBtn = $('btn-back');
+    if (!badge) return;
+    let hasWaiting = false;
+    let hasUnread = false;
+    for (const { id, summary } of state.conversations) {
+      if (isViewingConversation(id)) continue;
+      const ind = getConversationIndicator(id, summary, state.unreadIds);
+      if (ind === 'waiting') {
+        hasWaiting = true;
+        break;
+      }
+      if (ind === 'unread') {
+        hasUnread = true;
+      }
+    }
+    const show = hasWaiting || hasUnread;
+    badge.classList.toggle('hidden', !show);
+    if (backBtn) {
+      const label = hasWaiting
+        ? t('有后台会话等待审批')
+        : hasUnread
+          ? t('有未读完成会话')
+          : t('返回会话列表');
+      backBtn.setAttribute('aria-label', label);
+    }
+  }
+
+  function reconcileConversationStatuses(list) {
+    let seenDirty = false;
+    let unreadDirty = false;
+
+    for (const { id, summary } of list) {
+      const waiting = isWaitingSummary(summary);
+      const running = summary.status === 'CASCADE_RUN_STATUS_RUNNING' || waiting;
+      const terminal = summary.status === 'CASCADE_RUN_STATUS_IDLE' || summary.status === 'CASCADE_RUN_STATUS_ERROR';
+      const ts = Date.parse(summary.lastModifiedTime || '') || 0;
+      const steps = Number(summary.stepCount || 0);
+      const prevStatus = state.prevStatusById.get(id);
+      const wasActive = prevStatus === 'running' || prevStatus === 'waiting';
+
+      if (isViewingConversation(id)) {
+        if (state.unreadIds.delete(id)) unreadDirty = true;
+        const prevSeen = state.seenById.get(id) || { ts: 0, steps: 0 };
+        const nextTs = Math.max(prevSeen.ts, ts);
+        const nextSteps = Math.max(prevSeen.steps, steps);
+        if (nextTs !== prevSeen.ts || nextSteps !== prevSeen.steps || !state.seenById.has(id)) {
+          state.seenById.set(id, { ts: nextTs, steps: nextSteps });
+          seenDirty = true;
+        }
+      } else if (running) {
+        if (state.unreadIds.delete(id)) unreadDirty = true;
+      } else if (terminal) {
+        const seen = state.seenById.get(id);
+        const grewSinceSeen = Boolean(
+          seen && ((ts > 0 && seen.ts > 0 && ts > seen.ts) || (steps > 0 && seen.steps > 0 && steps > seen.steps))
+        );
+        if ((wasActive || grewSinceSeen) && !state.unreadIds.has(id)) {
+          state.unreadIds.add(id);
+          unreadDirty = true;
+        }
+      }
+
+      state.prevStatusById.set(id, waiting ? 'waiting' : running ? 'running' : 'idle');
+    }
+
+    if (seenDirty) saveSeenMap(state.seenById);
+    if (unreadDirty) saveUnreadSet(state.unreadIds);
+  }
+
   function isConversationRunning() {
     if (state.wsConnected && state.wsStatusKnown) {
       return Boolean(state.wsRunning);
@@ -317,13 +481,33 @@
     const nextStatus = next ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
     if (state.activeSummary) {
       state.activeSummary.status = nextStatus;
+      if (!next) state.activeSummary.waitingForUser = false;
+    }
+    const hit = state.activeId ? state.conversations.find((c) => c.id === state.activeId) : null;
+    if (hit?.summary) {
+      hit.summary.status = nextStatus;
+      if (!next) hit.summary.waitingForUser = false;
     }
     if (state.activeId) {
-      const hit = state.conversations.find((c) => c.id === state.activeId);
-      if (hit?.summary) hit.summary.status = nextStatus;
+      if (next) {
+        if (state.unreadIds.delete(state.activeId)) saveUnreadSet(state.unreadIds);
+        state.prevStatusById.set(state.activeId, 'running');
+      } else if (prev) {
+        if (isViewingConversation(state.activeId)) {
+          markConversationSeen(state.activeId, hit?.summary || state.activeSummary, {
+            stepsOverride: state.endOffset,
+            nowFallback: true,
+          });
+        } else if (!state.unreadIds.has(state.activeId)) {
+          state.unreadIds.add(state.activeId);
+          saveUnreadSet(state.unreadIds);
+        }
+        state.prevStatusById.set(state.activeId, 'idle');
+      }
     }
     if (next !== prev) {
       renderConversationList();
+      updateBackButtonBadge();
     }
     renderChatHeader();
     streamCtrl.scheduleRenderStream();
@@ -374,6 +558,17 @@
         !state.respondedKeys.has(approvalKey(s, state.baseOffset + i, trajId))
     );
     $('btn-jump-approval')?.classList.toggle('hidden', !hasWaiting);
+
+    const hit = state.conversations.find((c) => c.id === state.activeId);
+    const prevWaiting = Boolean(hit?.summary?.waitingForUser);
+    if (state.activeSummary) state.activeSummary.waitingForUser = hasWaiting;
+    if (hit?.summary && prevWaiting !== hasWaiting) {
+      hit.summary.waitingForUser = hasWaiting;
+      state.prevStatusById.set(state.activeId, hasWaiting ? 'waiting' : running ? 'running' : 'idle');
+      renderConversationList();
+      updateBackButtonBadge();
+    }
+
     syncComposerActionState();
   }
 
@@ -448,6 +643,12 @@
           const summary = { ...hit.summary };
           if (state.wsConnected && state.wsStatusKnown) {
             summary.status = state.wsRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
+            const trajId = summary.trajectoryId || state.activeId;
+            summary.waitingForUser = state.steps.some(
+              (s, i) =>
+                s.status === 'CORTEX_STEP_STATUS_WAITING' &&
+                !state.respondedKeys.has(approvalKey(s, state.baseOffset + i, trajId))
+            );
             hit.summary = summary;
           }
           state.activeSummary = summary;
@@ -457,7 +658,9 @@
           }
         }
       }
+      reconcileConversationStatuses(state.conversations);
       renderConversationList();
+      updateBackButtonBadge();
     } catch (err) {
       if (!silent) showToast(err.message || t('加载会话列表失败'));
       if (!state.conversations.length && $('conv-list')) {
@@ -506,7 +709,9 @@
     $('chat-stream')?.classList.remove('hidden');
     $('ws-banner')?.classList.add('hidden');
     $('chat-stream').innerHTML = `<div class="list-empty">${esc(t('正在加载会话流…'))}</div>`;
+    markConversationSeen(cascadeId, hit?.summary);
     renderConversationList();
+    updateBackButtonBadge();
     renderChatHeader();
 
     try {
@@ -1211,6 +1416,9 @@
       if (!ok) return;
       try {
         await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (state.unreadIds.delete(id)) saveUnreadSet(state.unreadIds);
+        if (state.seenById.delete(id)) saveSeenMap(state.seenById);
+        state.prevStatusById.delete(id);
         if (state.activeId === id) {
           closeWs();
           state.activeId = '';
@@ -1233,6 +1441,9 @@
 
   $('btn-back')?.addEventListener('click', () => {
     $('view-app').classList.remove('in-chat');
+    renderConversationList();
+    updateBackButtonBadge();
+    loadConversations({ silent: true });
   });
 
   $('btn-stop')?.addEventListener('click', stopActiveConversation);
@@ -1633,6 +1844,12 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      if (state.activeId && isViewingConversation(state.activeId)) {
+        if (markConversationSeen(state.activeId, state.activeSummary, { stepsOverride: state.endOffset })) {
+          renderConversationList();
+          updateBackButtonBadge();
+        }
+      }
       loadHealth();
       modelCtrl.loadModels();
       loadConversations({ silent: true });
@@ -1669,6 +1886,23 @@
     }
   }
 
+  function scheduleListPoll() {
+    clearTimeout(state.listPollTimer);
+    const hasActive = state.conversations.some(
+      ({ summary }) => summary?.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaitingSummary(summary)
+    );
+    const viewingList = isNarrowViewport() && !$('view-app')?.classList?.contains('in-chat');
+    const delay = hasActive || viewingList ? 4000 : 8000;
+    state.listPollTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible') {
+        loadConversations({ silent: true }).finally(scheduleListPoll);
+        loadHealth();
+      } else {
+        scheduleListPoll();
+      }
+    }, delay);
+  }
+
   // Boot
   syncComposerActionState();
   ensureSessionBackup();
@@ -1676,11 +1910,5 @@
   modelCtrl.loadModels();
   modelCtrl.loadQuota();
   loadWorkspaces();
-  loadConversations();
-  setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      loadConversations({ silent: true });
-      loadHealth();
-    }
-  }, 8000);
+  loadConversations().finally(scheduleListPoll);
 })();

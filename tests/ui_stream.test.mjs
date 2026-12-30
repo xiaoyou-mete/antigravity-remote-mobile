@@ -972,4 +972,233 @@ export async function runUiStreamTests() {
     assert.equal(forkCall?.body?.stepIndex, 1);
     assert.ok(fetchCalls.some((c) => c.url.startsWith('/api/conversations/conv-forked/steps')));
   });
+
+  await test('Desktop-parity sidebar status indicators: waiting approval icon, running spinner, completed unread blue halo dot & back badge', async () => {
+    const makeEl = (id = '') => {
+      const classes = new Set();
+      const listeners = new Map();
+      const attrs = new Map();
+      return {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : force ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        dispatch: (ev, eventObj = {}) => {
+          for (const fn of listeners.get(ev) || []) fn(eventObj);
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) || '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus() {},
+      };
+    };
+
+    const storage = new Map();
+    const elements = new Map();
+    const getEl = (id) => {
+      if (!elements.has(id)) elements.set(id, makeEl(id));
+      return elements.get(id);
+    };
+
+    const viewApp = getEl('view-app');
+    const convList = getEl('conv-list');
+    const backBtn = getEl('btn-back');
+    const backBadge = getEl('back-badge');
+    const refreshBtn = getEl('btn-refresh-list');
+    backBadge.classList.add('hidden');
+
+    let phase = 1;
+    const summariesByPhase = () => {
+      if (phase === 1) {
+        return {
+          'conv-active': {
+            summary: 'Active Chat',
+            projectName: 'demo-proj',
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            stepCount: 4,
+            lastModifiedTime: '2026-12-30T15:00:00Z',
+          },
+          'conv-bg': {
+            summary: 'Background Task',
+            projectName: 'demo-proj',
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            waitingForUser: false,
+            stepCount: 5,
+            lastModifiedTime: '2026-12-30T15:01:00Z',
+          },
+        };
+      }
+      if (phase === 2) {
+        return {
+          'conv-active': {
+            summary: 'Active Chat',
+            projectName: 'demo-proj',
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            stepCount: 4,
+            lastModifiedTime: '2026-12-30T15:00:00Z',
+          },
+          'conv-bg': {
+            summary: 'Background Task',
+            projectName: 'demo-proj',
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            waitingForUser: true,
+            stepCount: 6,
+            lastModifiedTime: '2026-12-30T15:02:00Z',
+          },
+        };
+      }
+      return {
+        'conv-active': {
+          summary: 'Active Chat',
+          projectName: 'demo-proj',
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          stepCount: 4,
+          lastModifiedTime: '2026-12-30T15:00:00Z',
+        },
+        'conv-bg': {
+          summary: 'Background Task',
+          projectName: 'demo-proj',
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          waitingForUser: false,
+          stepCount: 8,
+          lastModifiedTime: '2026-12-30T15:03:00Z',
+        },
+      };
+    };
+
+    const docEl = {
+      dataset: {},
+      lang: 'zh-CN',
+      getAttribute: () => '',
+      setAttribute() {},
+    };
+    const sandbox = {
+      window: {
+        matchMedia: (q) => ({ matches: q === '(max-width: 820px)', addEventListener() {} }),
+        addEventListener() {},
+      },
+      document: {
+        visibilityState: 'visible',
+        documentElement: docEl,
+        getElementById: getEl,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => makeEl(),
+        addEventListener() {},
+      },
+      navigator: { language: 'zh-CN' },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      },
+      fetch: async (url) => {
+        const respond = (obj) => ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(obj),
+          json: async () => obj,
+        });
+        if (url === '/api/conversations') {
+          return respond({ trajectorySummaries: summariesByPhase() });
+        }
+        if (url.startsWith('/api/conversations/') && url.includes('/steps')) {
+          return respond({ steps: [], offset: 0 });
+        }
+        if (url === '/api/health') return respond({ languageServers: [{}] });
+        if (url === '/api/models') return respond({ clientModelConfigs: [] });
+        if (url === '/api/quota') return respond({ groups: [] });
+        if (url === '/api/workspaces') return respond({ workspaceInfos: [] });
+        return respond({ ok: true });
+      },
+      WebSocket: function MockWs() {
+        this.close = () => {};
+        this.send = () => {};
+      },
+      URLSearchParams,
+      console,
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
+    };
+
+    const scripts = [
+      '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
+    ];
+    for (const rel of scripts) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+    };
+    await flush();
+
+    // Phase 1: conv-bg is running (spinner), conv-active is idle (compact time, not unread on initial load)
+    assert.ok(convList.innerHTML.includes('data-conv-id="conv-bg" data-conv-status="running"'));
+    assert.ok(convList.innerHTML.includes('conv-spinner'));
+    assert.ok(convList.innerHTML.includes('data-conv-id="conv-active" data-conv-status="idle"'));
+    assert.equal(backBadge.classList.contains('hidden'), true);
+
+    // Open conv-active so user is viewing it
+    convList.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-active' } } : null) },
+    });
+    await flush();
+    assert.equal(viewApp.classList.contains('in-chat'), true);
+
+    // Phase 2: conv-bg hits waiting approval -> desktop (?)• badge & mobile back-button badge lights up
+    phase = 2;
+    refreshBtn.dispatch('click');
+    await flush();
+    assert.ok(convList.innerHTML.includes('data-conv-id="conv-bg" data-conv-status="waiting"'));
+    assert.ok(convList.innerHTML.includes('conv-badge-dot'));
+    assert.equal(backBadge.classList.contains('hidden'), false);
+    assert.equal(backBtn.getAttribute('aria-label'), '有后台会话等待审批');
+
+    // Phase 3: conv-bg finishes while user is still in conv-active -> blue halo unread dot + persisted in localStorage
+    phase = 3;
+    refreshBtn.dispatch('click');
+    await flush();
+    assert.ok(convList.innerHTML.includes('data-conv-id="conv-bg" data-conv-status="unread"'));
+    assert.ok(convList.innerHTML.includes('conv-unread-dot'));
+    assert.equal(backBadge.classList.contains('hidden'), false);
+    assert.equal(backBtn.getAttribute('aria-label'), '有未读完成会话');
+    assert.ok(JSON.parse(storage.get('aglr_conv_unread') || '[]').includes('conv-bg'));
+
+    // Opening conv-bg clears the unread blue dot and back-button badge
+    convList.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-bg' } } : null) },
+    });
+    await flush();
+    assert.ok(convList.innerHTML.includes('data-conv-id="conv-bg" data-conv-status="idle"'));
+    assert.equal(convList.innerHTML.includes('conv-unread-dot'), false);
+    assert.equal(backBadge.classList.contains('hidden'), true);
+    assert.deepEqual(JSON.parse(storage.get('aglr_conv_unread') || '[]'), []);
+  });
 }
