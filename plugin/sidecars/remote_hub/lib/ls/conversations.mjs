@@ -14,6 +14,12 @@ import {
   scanDiskConversations,
   withNormalizedConversationWorkspaces,
 } from './metadata.mjs';
+import {
+  buildUpdateConversationPermissionRequest,
+  extractProjectPermissionMode,
+  extractSummaryPermissionMode,
+  normalizePermissionMode,
+} from './permissions.mjs';
 import { RPCError, MAX_SKIP, isRecoverableStepError, oversizedStepOffset, placeholderStep } from './rpc.mjs';
 import { findNextValidOffset, normalizeWorkspaceId, servesAllProjects, uriToWorkspaceId } from './routing.mjs';
 
@@ -70,7 +76,15 @@ export function isHiddenTrajectorySummary(id, summary) {
   return false;
 }
 
-export function createConversationHandlers({ router, bridge, homeDir, logger, signals, messageTracker }) {
+export function createConversationHandlers({
+  router,
+  bridge,
+  homeDir,
+  logger,
+  signals,
+  messageTracker,
+  conversationPermissionCache = null,
+}) {
   const warmedAt = new Map();
   const WARM_TTL_MS = 60_000;
   const instances = async () => router.discovery.getInstances(false);
@@ -157,6 +171,24 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
     );
   }
 
+  async function fetchProjectPermissionMap(projectIds) {
+    const map = new Map();
+    const ids = [...new Set(projectIds.filter((id) => typeof id === 'string' && id.trim()))];
+    if (ids.length === 0) return map;
+    try {
+      const res = await router.rpcAny('ReadProjects', { ids });
+      for (const proj of Array.isArray(res?.projects) ? res.projects : []) {
+        const id = proj?.id;
+        if (!id) continue;
+        const mode = extractProjectPermissionMode(proj);
+        if (mode) map.set(id, mode);
+      }
+    } catch {
+      // Older LS versions may not expose ReadProjects
+    }
+    return map;
+  }
+
   async function listConversations() {
     const csPromise = bridge?.hasConversationServiceConfig?.()
       ? bridge.callConversationService('ListConversations', {
@@ -181,7 +213,16 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
           const data = await router.rpc.call('GetAllCascadeTrajectories', {}, inst);
           for (const [id, rawSummary] of Object.entries(data.trajectorySummaries ?? {})) {
             const summary = withNormalizedConversationWorkspaces(rawSummary);
-            const projectId = summary.trajectoryMetadata?.projectId;
+            summary.permissionSynced = true;
+            const permissionMode = extractSummaryPermissionMode(summary);
+            if (permissionMode) {
+              summary.permissionMode = permissionMode;
+              conversationPermissionCache?.set(id, permissionMode);
+            } else {
+              const cachedMode = conversationPermissionCache?.get(id);
+              if (cachedMode) summary.permissionMode = cachedMode;
+            }
+            const projectId = summary.trajectoryMetadata?.projectId || summary.annotations?.projectId;
             const projectName = projectId ? projectNameMap.get(projectId) : undefined;
             if (projectName) summary.projectName = projectName;
 
@@ -251,6 +292,21 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
         }
       }
       if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+      const projectIds = [];
+      for (const conv of csRes.data.conversations.slice(0, MAX_TOTAL_CONVERSATIONS)) {
+        const pid = conv?.metadata?.projectId || merged[conv?.id]?.trajectoryMetadata?.projectId || merged[conv?.id]?.annotations?.projectId;
+        if (pid) projectIds.push(pid);
+      }
+      const projectPermMap = await fetchProjectPermissionMap(projectIds);
+      if (projectPermMap.size > 0) {
+        for (const conv of csRes.data.conversations.slice(0, MAX_TOTAL_CONVERSATIONS)) {
+          const entry = finalMerged[conv?.id];
+          if (!entry) continue;
+          const pid = conv?.metadata?.projectId || entry.trajectoryMetadata?.projectId || entry.annotations?.projectId;
+          const projectDefault = pid ? projectPermMap.get(pid) : '';
+          if (projectDefault) entry.defaultPermissionMode = projectDefault;
+        }
+      }
       await enrichWaitingStates(finalMerged);
       return { trajectorySummaries: finalMerged };
     }
@@ -297,6 +353,17 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
       if (candidate.summary._diskOnly) diskOnlyIds.push(candidate.id);
     }
     if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
+    const projectIds = Object.values(finalMerged)
+      .map((s) => s?.trajectoryMetadata?.projectId || s?.annotations?.projectId)
+      .filter(Boolean);
+    const projectPermMap = await fetchProjectPermissionMap(projectIds);
+    if (projectPermMap.size > 0) {
+      for (const entry of Object.values(finalMerged)) {
+        const pid = entry?.trajectoryMetadata?.projectId || entry?.annotations?.projectId;
+        const projectDefault = pid ? projectPermMap.get(pid) : '';
+        if (projectDefault) entry.defaultPermissionMode = projectDefault;
+      }
+    }
     await enrichWaitingStates(finalMerged);
 
     return { trajectorySummaries: finalMerged };
@@ -377,12 +444,13 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
 
   async function createConversation(body) {
     const safeBody = body && typeof body === 'object' ? body : {};
-    const { noProject, permissionMode, ...rpcBody } = safeBody;
+    const { noProject, permissionMode: rawPermissionMode, fileAccessGranted: rawFileAccessGranted, ...rpcBody } = safeBody;
     const explicitNoProject = noProject === true;
+    const permissionMode = normalizePermissionMode(rawPermissionMode);
     const fileAccessGranted =
-      typeof rpcBody.fileAccessGranted === 'boolean'
-        ? rpcBody.fileAccessGranted
-        : String(permissionMode || '').trim().toLowerCase() === 'turbo';
+      typeof rawFileAccessGranted === 'boolean'
+        ? rawFileAccessGranted
+        : permissionMode === 'turbo';
     const metadata = getMetadata(fileAccessGranted);
     const workspaceUris = explicitNoProject
       ? []
@@ -477,6 +545,17 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
         if (workspaceUri) router.conversationAffinity.set(newId, uriToWorkspaceId(workspaceUri));
         else if (targetInstance.workspaceId) router.conversationAffinity.set(newId, targetInstance.workspaceId);
         if (servesAllProjects(targetInstance)) router.conversationInstanceAffinity.set(newId, targetInstance);
+      }
+      if (permissionMode) {
+        conversationPermissionCache?.set(newId, permissionMode);
+        const updatePayload = buildUpdateConversationPermissionRequest(newId, permissionMode);
+        if (updatePayload) {
+          try {
+            await router.rpc.call('UpdateConversationAnnotations', updatePayload, targetInstance);
+          } catch (err) {
+            logger.warn?.(`[ls-api] UpdateConversationAnnotations after StartCascade failed: ${err?.message || err}`);
+          }
+        }
       }
       signals.emit('activate', newId);
     }

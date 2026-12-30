@@ -20,6 +20,14 @@ export async function runLsDirectTests() {
     const cascadeId = '22222222-3333-4444-5555-666666666666';
     const ls = {
       status: 'CASCADE_RUN_STATUS_RUNNING',
+      globalPreset: 'AGENT_PERMISSION_PRESET_AUTO',
+      globalArtifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO',
+      userInfoPreset: 'AGENT_PERMISSION_PRESET_AUTO',
+      projectPreset: '',
+      executorPreset: '',
+      annotationsById: {
+        [cascadeId]: { permissionPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' },
+      },
       steps: [
         { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '你好' }] } },
         { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { modifiedResponse: '收到', thinking: 'Planning...' } },
@@ -56,10 +64,72 @@ export async function runLsDirectTests() {
             return reply(200, {
               clientModelConfigs: [{ label: 'Neon High', modelOrAlias: { model: 'gemini-4-neon-high' } }],
             });
+          case 'GetPermissionSettings':
+            return reply(200, {
+              globalPreset: ls.globalPreset,
+              globalArtifactReviewMode: ls.globalArtifactReviewMode,
+            });
+          case 'FetchUserInfo':
+            return reply(200, {
+              userSettings: {
+                autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+                artifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO',
+                permissionPreset: ls.userInfoPreset,
+              },
+            });
+          case 'ReadProject':
+            return reply(200, {
+              project: {
+                id: body.id,
+                settings: ls.projectPreset ? { permissionPreset: ls.projectPreset } : {},
+              },
+            });
+          case 'ReadProjects':
+            return reply(200, {
+              projects: (Array.isArray(body.ids) ? body.ids : []).map((id) => ({
+                id,
+                settings: ls.projectPreset ? { permissionPreset: ls.projectPreset } : {},
+              })),
+            });
+          case 'GetCascadeTrajectoryExecutorMetadatas':
+            return reply(200, {
+              executorMetadata: ls.executorPreset
+                ? [
+                    {
+                      cascadeConfig: {
+                        plannerConfig: {
+                          toolConfig: {
+                            permissionConfig: {
+                              permissionsV2: true,
+                              effectivePermissionPreset: ls.executorPreset,
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ]
+                : [],
+            });
+          case 'GetCascadeTrajectoryGeneratorMetadata':
+            return reply(200, { generatorMetadata: [] });
           case 'GetUserSettings':
             return reply(200, {
               autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
             });
+          case 'UpdateConversationAnnotations': {
+            const ids = Array.isArray(body.cascadeIds) && body.cascadeIds.length
+              ? body.cascadeIds
+              : body.cascadeId
+                ? [body.cascadeId]
+                : [];
+            for (const targetId of ids) {
+              ls.annotationsById[targetId] = {
+                ...(body.mergeAnnotations ? ls.annotationsById[targetId] : {}),
+                ...(body.annotations || {}),
+              };
+            }
+            return reply(200, {});
+          }
           case 'RetrieveUserQuotaSummary':
             return reply(200, {
               response: {
@@ -90,6 +160,8 @@ export async function runLsDirectTests() {
                   lastModifiedTime: '2026-12-28T09:00:00Z',
                   trajectoryId: 'traj-1',
                   status: ls.status,
+                  annotations: ls.annotationsById[cascadeId],
+                  trajectoryMetadata: { projectId: 'proj-demo' },
                   workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/demo-app' }],
                 },
                 'subagent-unnamed-1': {
@@ -111,7 +183,13 @@ export async function runLsDirectTests() {
               },
             });
           case 'GetCascadeTrajectory':
-            return reply(200, { cascadeId, status: ls.status, numTotalSteps: ls.steps.length });
+            return reply(200, {
+              cascadeId,
+              status: ls.status,
+              numTotalSteps: ls.steps.length,
+              numTotalExecutorMetadata: ls.executorPreset ? 1 : 0,
+              trajectory: { metadata: { projectId: 'proj-demo' } },
+            });
           case 'GetCascadeTrajectorySteps':
             if (body.stepOffset === 2) {
               return reply(400, { code: 'internal', message: 'step at offset 2 larger than 4194304 byte limit' });
@@ -320,11 +398,33 @@ export async function runLsDirectTests() {
       const settings = await apiJson('/api/settings');
       assert.equal(settings.status, 200);
       assert.equal(settings.data.defaultPermissionMode, 'auto');
+      assert.equal(calls.some((c) => c.method === 'GetPermissionSettings'), true);
 
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW';
+      const settingsReview = await apiJson('/api/settings');
+      assert.equal(settingsReview.status, 200);
+      assert.equal(settingsReview.data.defaultPermissionMode, 'review');
+
+      // Deprecated globalArtifactReviewMode=TURBO must NOT hijack an UNSPECIFIED globalPreset
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_UNSPECIFIED';
+      ls.globalArtifactReviewMode = 'ARTIFACT_REVIEW_MODE_TURBO';
+      ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+      const settingsFallbackV2 = await apiJson('/api/settings');
+      assert.equal(settingsFallbackV2.status, 200);
+      assert.equal(settingsFallbackV2.data.defaultPermissionMode, 'auto');
+      assert.equal(settingsFallbackV2.data.source, 'FetchUserInfo.userSettings.permissionPreset');
+
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+
+      ls.projectPreset = 'AGENT_PERMISSION_PRESET_AUTO';
       const convs = await apiJson('/api/conversations');
       assert.equal(convs.data.trajectorySummaries[cascadeId].summary, 'Mock Session');
       assert.equal(convs.data.trajectorySummaries[cascadeId].status, 'CASCADE_RUN_STATUS_RUNNING');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].permissionMode, 'review');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].defaultPermissionMode, 'auto');
+      assert.equal(convs.data.trajectorySummaries[cascadeId].permissionSynced, true);
       assert.equal(convs.data.trajectorySummaries[cascadeId].waitingForUser, false);
+      ls.projectPreset = '';
       assert.equal(convs.data.trajectorySummaries['subagent-unnamed-1'], undefined);
       assert.equal(convs.data.trajectorySummaries['subagent-child-2'], undefined);
 
@@ -527,8 +627,50 @@ export async function runLsDirectTests() {
       assert.equal(createdWithTurbo.status, 201);
       const turboStartCall = calls.filter((c) => c.method === 'StartCascade').at(-1);
       assert.equal(turboStartCall.body.permissionMode, undefined);
+      assert.equal(turboStartCall.body.fileAccessGranted, undefined);
       assert.equal(turboStartCall.body.metadata.allowFileAccess, true);
       assert.equal(turboStartCall.body.metadata.allWorkspaceTrustGranted, true);
+      const turboStartAnnotCall = calls.filter((c) => c.method === 'UpdateConversationAnnotations').at(-1);
+      assert.equal(turboStartAnnotCall.body.cascadeId, newCascadeId);
+      assert.deepEqual(turboStartAnnotCall.body.cascadeIds, [newCascadeId]);
+      assert.equal(turboStartAnnotCall.body.mergeAnnotations, true);
+      assert.equal(turboStartAnnotCall.body.annotations.permissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
+
+      // Direct permission PATCH syncs to Desktop via UpdateConversationAnnotations
+      const badPerm = await apiJson(`/api/conversations/${cascadeId}/permission`, {
+        method: 'PATCH',
+        body: JSON.stringify({ permissionMode: 'invalid' }),
+      });
+      assert.equal(badPerm.status, 400);
+
+      const patchPerm = await apiJson(`/api/conversations/${cascadeId}/permission`, {
+        method: 'PATCH',
+        body: JSON.stringify({ permissionMode: 'turbo' }),
+      });
+      assert.equal(patchPerm.status, 200);
+      assert.equal(patchPerm.data.permissionMode, 'turbo');
+      assert.equal(patchPerm.data.permissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
+      assert.equal(ls.annotationsById[cascadeId].permissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
+      const convsAfterPatch = await apiJson('/api/conversations');
+      assert.equal(convsAfterPatch.data.trajectorySummaries[cascadeId].permissionMode, 'turbo');
+
+      // GET /api/conversations/:id/permission returns annotation first, then falls back to ExecutorMetadata
+      const permFromAnnot = await apiJson(`/api/conversations/${cascadeId}/permission`);
+      assert.equal(permFromAnnot.status, 200);
+      assert.equal(permFromAnnot.data.permissionMode, 'turbo');
+      assert.equal(permFromAnnot.data.source, 'annotations.permissionPreset');
+
+      ls.annotationsById[cascadeId] = {};
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
+      ls.executorPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+      const permFromExec = await apiJson(`/api/conversations/${cascadeId}/permission`);
+      assert.equal(permFromExec.status, 200);
+      assert.equal(permFromExec.data.permissionMode, 'auto');
+      assert.equal(permFromExec.data.effectivePermissionMode, 'auto');
+      assert.equal(permFromExec.data.defaultPermissionMode, 'turbo');
+      assert.equal(permFromExec.data.source, 'executorMetadata.cascadeConfig');
+      ls.executorPreset = '';
+      ls.globalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
 
       const reviewMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
         method: 'POST',
@@ -537,14 +679,20 @@ export async function runLsDirectTests() {
       assert.equal(reviewMsg.status, 200);
       const reviewCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
       assert.equal(reviewCall.body.metadata.allowFileAccess, undefined);
+      assert.deepEqual(reviewCall.body.cascadeConfig.plannerConfig.toolConfig.permissionConfig, {
+        permissionsV2: true,
+        effectivePermissionPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      });
+      assert.equal(reviewCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.enableTerminalSandbox, true);
       assert.equal(
         reviewCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
-        'CASCADE_COMMANDS_AUTO_EXECUTION_OFF'
+        'CASCADE_COMMANDS_AUTO_EXECUTION_PROCEED_IN_SANDBOX'
       );
       assert.equal(
         reviewCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
         'ARTIFACT_REVIEW_MODE_ALWAYS'
       );
+      assert.equal(ls.annotationsById[newCascadeId].permissionPreset, 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW');
 
       const autoMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
         method: 'POST',
@@ -553,6 +701,11 @@ export async function runLsDirectTests() {
       assert.equal(autoMsg.status, 200);
       const autoCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
       assert.equal(autoCall.body.metadata.allowFileAccess, undefined);
+      assert.deepEqual(autoCall.body.cascadeConfig.plannerConfig.toolConfig.permissionConfig, {
+        permissionsV2: true,
+        effectivePermissionPreset: 'AGENT_PERMISSION_PRESET_AUTO',
+      });
+      assert.equal(autoCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.enableTerminalSandbox, true);
       assert.equal(
         autoCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
         'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO'
@@ -561,6 +714,7 @@ export async function runLsDirectTests() {
         autoCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
         'ARTIFACT_REVIEW_MODE_AUTO'
       );
+      assert.equal(ls.annotationsById[newCascadeId].permissionPreset, 'AGENT_PERMISSION_PRESET_AUTO');
 
       const turboMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
         method: 'POST',
@@ -570,6 +724,11 @@ export async function runLsDirectTests() {
       const turboMsgCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
       assert.equal(turboMsgCall.body.metadata.allowFileAccess, true);
       assert.equal(turboMsgCall.body.metadata.allWorkspaceTrustGranted, true);
+      assert.deepEqual(turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.permissionConfig, {
+        permissionsV2: true,
+        effectivePermissionPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+      });
+      assert.equal(turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.enableTerminalSandbox, false);
       assert.equal(
         turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
         'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER'
@@ -578,6 +737,7 @@ export async function runLsDirectTests() {
         turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
         'ARTIFACT_REVIEW_MODE_TURBO'
       );
+      assert.equal(ls.annotationsById[newCascadeId].permissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
 
       assert.equal((await apiJson(`/api/conversations/${newCascadeId}`, { method: 'DELETE' })).status, 200);
       assert.equal(calls.some((c) => c.method === 'DeleteCascadeTrajectory' && c.body.cascadeId === newCascadeId), true);

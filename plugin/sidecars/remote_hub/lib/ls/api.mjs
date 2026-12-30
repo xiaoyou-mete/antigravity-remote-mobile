@@ -11,6 +11,14 @@ import { readJsonBody, sendJson } from '../http_utils.mjs';
 import { createConversationHandlers } from './conversations.mjs';
 import { ConversationMessageTracker, createMutationQueue } from './message_tracker.mjs';
 import { getMetadata } from './metadata.mjs';
+import {
+  PERMISSION_TOOL_CONFIGS,
+  buildUpdateConversationPermissionRequest,
+  fetchDefaultPermissionModeDetailed,
+  normalizePermissionMode,
+  permissionPresetForMode,
+  resolveConversationPermission,
+} from './permissions.mjs';
 import { uriToWorkspaceId } from './routing.mjs';
 import { RPCError } from './rpc.mjs';
 import { createStreamAttacher } from './stream_poller.mjs';
@@ -18,49 +26,6 @@ import { createStreamAttacher } from './stream_poller.mjs';
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 10;
 const CONV_RE = /^\/api\/conversations\/([^/]+)(?:\/(.*))?$/;
-
-const PERMISSION_TOOL_CONFIGS = {
-  review: {
-    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF' } },
-    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_ALWAYS' },
-  },
-  auto: {
-    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO' } },
-    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_AUTO' },
-  },
-  turbo: {
-    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER' } },
-    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO' },
-  },
-};
-
-function normalizePermissionMode(raw) {
-  const v = String(raw || '').trim().toLowerCase();
-  return v === 'review' || v === 'auto' || v === 'turbo' ? v : '';
-}
-
-function resolveDefaultPermissionMode(settings) {
-  if (!settings || typeof settings !== 'object') return 'auto';
-  const candidates = [
-    settings.autoExecutionPolicy,
-    settings.terminalAutoExecutionPolicy,
-    settings.cascadeAutoExecutionPolicy,
-    settings.permissionPreset,
-    settings.userSettings?.autoExecutionPolicy,
-    settings.userSettings?.terminalAutoExecutionPolicy,
-    settings.userSettings?.cascadeAutoExecutionPolicy,
-    settings.userSettings?.cascadeConfig?.plannerConfig?.toolConfig?.runCommand?.autoCommandConfig?.autoExecutionPolicy,
-    settings.cascadeConfig?.plannerConfig?.toolConfig?.runCommand?.autoCommandConfig?.autoExecutionPolicy,
-  ];
-  for (const raw of candidates) {
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    const upper = raw.trim().toUpperCase();
-    if (upper.includes('EAGER') || upper.includes('TURBO')) return 'turbo';
-    if (upper.includes('OFF') || upper.includes('REVIEW') || upper.includes('ASK')) return 'review';
-    if (upper.includes('AUTO')) return 'auto';
-  }
-  return 'auto';
-}
 
 function sanitizeMediaList(rawMedia) {
   if (rawMedia === undefined || rawMedia === null) return [];
@@ -159,6 +124,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
   const messageTracker = new ConversationMessageTracker();
   const runConversationMutation = createMutationQueue();
   const knownWorkspacePaths = new Set();
+  const conversationPermissionCache = new Map();
 
   function rememberWorkspaceUri(uri) {
     const p = fileUriToLocalPath(uri);
@@ -198,6 +164,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
     logger,
     signals,
     messageTracker,
+    conversationPermissionCache,
   });
 
   const attachStream = createStreamAttacher({
@@ -264,14 +231,8 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
       }
 
       if (method === 'GET' && pathname === '/api/settings') {
-        try {
-          const raw = await router.rpcAny('GetUserSettings');
-          return sendJson(res, 200, {
-            defaultPermissionMode: resolveDefaultPermissionMode(raw),
-          });
-        } catch {
-          return sendJson(res, 200, { defaultPermissionMode: 'auto' });
-        }
+        const result = await fetchDefaultPermissionModeDetailed(router);
+        return sendJson(res, 200, result);
       }
 
       if (pathname === '/api/conversations') {
@@ -306,6 +267,33 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
           return sendJson(res, 200, await readSteps(id, url.searchParams));
         }
 
+        if (rest === 'permission' && method === 'GET') {
+          const perm = await resolveConversationPermission(router, id);
+          if (perm.permissionMode) conversationPermissionCache.set(id, perm.permissionMode);
+          else conversationPermissionCache.delete(id);
+          return sendJson(res, 200, perm);
+        }
+
+        if (rest === 'permission' && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+          const data = await runConversationMutation(id, async () => {
+            const b = await body();
+            const permissionMode = normalizePermissionMode(b.permissionMode);
+            if (!permissionMode) {
+              throw new RPCError('permissionMode must be "review", "auto", or "turbo"', 'invalid_argument');
+            }
+            const updatePayload = buildUpdateConversationPermissionRequest(id, permissionMode);
+            await router.rpcForConversation('UpdateConversationAnnotations', id, updatePayload, undefined, false);
+            conversationPermissionCache.set(id, permissionMode);
+            signals.emit('mobile_activity', id);
+            return {
+              ok: true,
+              permissionMode,
+              permissionPreset: permissionPresetForMode(permissionMode),
+            };
+          });
+          return sendJson(res, 200, data);
+        }
+
         if (rest === 'messages' && method === 'POST') {
           const data = await runConversationMutation(id, async () => {
             const b = await body();
@@ -326,6 +314,24 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
                 : permissionMode === 'turbo';
             const metadata = getMetadata(fileAccessGranted);
             const { count: preSendStepCount, instance } = await router.getStepCount(id, undefined, false);
+
+            if (permissionMode) {
+              conversationPermissionCache.set(id, permissionMode);
+              const updatePayload = buildUpdateConversationPermissionRequest(id, permissionMode);
+              if (updatePayload) {
+                try {
+                  await router.rpcForConversation(
+                    'UpdateConversationAnnotations',
+                    id,
+                    updatePayload,
+                    instance,
+                    false
+                  );
+                } catch (err) {
+                  logger.warn?.(`[ls-api] UpdateConversationAnnotations before send failed: ${err?.message || err}`);
+                }
+              }
+            }
 
             const request = { metadata, cascadeId: id, items };
             if (media.length > 0) request.media = media;
@@ -368,6 +374,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
               cascadeId: id,
             });
             messageTracker.clearConversation(id);
+            conversationPermissionCache.delete(id);
             return result;
           });
           return sendJson(res, 200, data);

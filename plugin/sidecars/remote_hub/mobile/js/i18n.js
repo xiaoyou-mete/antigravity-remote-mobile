@@ -288,6 +288,7 @@
     '极速': 'Turbo',
     '无限制运行所有命令。': 'Run all commands without restrictions.',
     '已切换为「{mode}」模式': 'Switched to {mode} mode',
+    '同步权限模式失败': 'Failed to sync permission mode',
   };
 
   function normalizeLang(lang) {

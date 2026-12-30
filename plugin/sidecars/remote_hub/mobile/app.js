@@ -223,6 +223,45 @@
     return v === 'review' || v === 'auto' || v === 'turbo' ? v : '';
   }
 
+  function permissionModeFromPreset(raw) {
+    if (typeof raw === 'number' && Number.isInteger(raw)) {
+      if (raw === 3) return 'turbo';
+      if (raw === 6) return 'auto';
+      if (raw === 1 || raw === 2 || raw === 4) return 'review';
+      return '';
+    }
+    if (typeof raw !== 'string') return '';
+    const direct = normalizePermissionMode(raw);
+    if (direct) return direct;
+    const upper = raw.trim().toUpperCase();
+    if (!upper || upper.includes('UNSPECIFIED') || upper === 'NONE' || upper.endsWith('_NONE')) return '';
+    if (upper.includes('TURBO') || upper.includes('EAGER')) return 'turbo';
+    if (
+      upper.includes('REQUEST_REVIEW') ||
+      upper.includes('PRESET_DEFAULT') ||
+      upper.includes('VETTED') ||
+      upper.includes('PROCEED_IN_SANDBOX') ||
+      upper.includes('OFF') ||
+      upper.includes('REVIEW') ||
+      upper.includes('ASK') ||
+      upper.includes('ALWAYS')
+    ) {
+      return 'review';
+    }
+    if (upper.includes('AUTO')) return 'auto';
+    return '';
+  }
+
+  function extractSummaryPermissionMode(summary) {
+    if (!summary || typeof summary !== 'object') return '';
+    return (
+      permissionModeFromPreset(summary.permissionMode) ||
+      permissionModeFromPreset(summary.annotations?.permissionPreset) ||
+      permissionModeFromPreset(summary.trajectoryMetadata?.annotations?.permissionPreset) ||
+      ''
+    );
+  }
+
   function loadPermissionModeMap() {
     try {
       const raw = JSON.parse(localStorage.getItem(PERM_MODE_MAP_KEY) || '{}');
@@ -259,6 +298,10 @@
     selectedModel: localStorage.getItem(MODEL_KEY) || '',
     defaultPermissionMode: 'auto',
     permissionModeByConv: loadPermissionModeMap(),
+    permissionSyncGenByConv: new Map(),
+    permissionPendingByConv: new Set(),
+    permissionMetaByConv: new Set(),
+    permissionLoadingConvId: '',
     permissionMenuOpen: false,
     modelMenuOpen: false,
     modelMenuPath: [],
@@ -605,6 +648,7 @@
     streamCtrl.scheduleRenderStream();
     if (!next && refreshOnIdle) {
       loadConversations({ silent: true });
+      if (state.activeId) void loadConversationPermission(state.activeId);
       modelCtrl.loadModels();
     }
   }
@@ -631,9 +675,14 @@
     return state.activeId || '__draft__';
   }
 
+  function getEffectiveDefaultPermissionMode() {
+    const convDefault = state.activeId ? normalizePermissionMode(state.activeSummary?.defaultPermissionMode) : '';
+    return convDefault || state.defaultPermissionMode || 'auto';
+  }
+
   function getActivePermissionMode() {
     const saved = state.permissionModeByConv.get(getPermissionConvKey());
-    return saved || state.defaultPermissionMode || 'auto';
+    return saved || getEffectiveDefaultPermissionMode();
   }
 
   function getPermissionOption(mode) {
@@ -643,6 +692,21 @@
   function syncPermissionTrigger() {
     const btn = $('btn-permission-picker');
     if (!btn) return;
+    const isLoading = Boolean(state.activeId && state.permissionLoadingConvId === state.activeId);
+    btn.classList.toggle('is-loading', isLoading);
+    btn.setAttribute('aria-busy', isLoading ? 'true' : 'false');
+    if (isLoading) {
+      btn.classList.remove('is-review', 'is-auto', 'is-turbo');
+      btn.setAttribute('aria-expanded', state.permissionMenuOpen ? 'true' : 'false');
+      const tip = t('权限模式');
+      btn.setAttribute('title', tip);
+      btn.setAttribute('aria-label', tip);
+      const iconEl = $('perm-trigger-icon');
+      if (iconEl) iconEl.innerHTML = SVG_ICONS.permAuto;
+      const labelEl = $('perm-trigger-label');
+      if (labelEl) labelEl.textContent = '···';
+      return;
+    }
     const mode = getActivePermissionMode();
     const opt = getPermissionOption(mode);
     btn.classList.toggle('is-review', mode === 'review');
@@ -662,7 +726,7 @@
     const body = $('permission-popover-body');
     if (!body) return;
     const activeMode = getActivePermissionMode();
-    const defMode = state.defaultPermissionMode || 'auto';
+    const defMode = getEffectiveDefaultPermissionMode();
     const rowsHtml = PERMISSION_OPTIONS.map((opt) => {
       const isActive = opt.id === activeMode;
       const isDefault = opt.id === defMode;
@@ -692,6 +756,8 @@
     renderPermissionPopover();
     $('permission-popover')?.classList.remove('hidden');
     syncPermissionTrigger();
+    void loadSettings();
+    if (state.activeId) void loadConversationPermission(state.activeId);
   }
 
   function closePermissionPopover() {
@@ -701,15 +767,108 @@
     syncPermissionTrigger();
   }
 
+  function applyLocalPermissionMode(convId, mode) {
+    if (!convId) return;
+    if (mode) state.permissionModeByConv.set(convId, mode);
+    else state.permissionModeByConv.delete(convId);
+    savePermissionModeMap(state.permissionModeByConv);
+    if (state.activeId === convId && state.activeSummary) {
+      if (mode) state.activeSummary.permissionMode = mode;
+      else delete state.activeSummary.permissionMode;
+    }
+    const hit = state.conversations.find((c) => c.id === convId);
+    if (hit?.summary) {
+      if (mode) hit.summary.permissionMode = mode;
+      else delete hit.summary.permissionMode;
+    }
+  }
+
   function selectPermissionMode(mode) {
     const norm = normalizePermissionMode(mode);
     if (!norm) return;
-    state.permissionModeByConv.set(getPermissionConvKey(), norm);
-    savePermissionModeMap(state.permissionModeByConv);
+    const convId = state.activeId;
+    const key = convId || '__draft__';
+    const prevMode = state.permissionModeByConv.get(key) || '';
+    if (convId && state.permissionLoadingConvId === convId) {
+      state.permissionLoadingConvId = '';
+    }
+    if (convId) {
+      state.permissionMetaByConv.delete(convId);
+      applyLocalPermissionMode(convId, norm);
+    } else {
+      state.permissionModeByConv.set(key, norm);
+      savePermissionModeMap(state.permissionModeByConv);
+    }
     closePermissionPopover();
     syncPermissionTrigger();
     const opt = getPermissionOption(norm);
     showToast(t('已切换为「{mode}」模式', { mode: t(opt.titleKey) }));
+
+    if (!convId) return;
+
+    const syncGen = (state.permissionSyncGenByConv.get(convId) || 0) + 1;
+    state.permissionSyncGenByConv.set(convId, syncGen);
+    state.permissionPendingByConv.add(convId);
+
+    void api(`/api/conversations/${encodeURIComponent(convId)}/permission`, {
+      method: 'PATCH',
+      body: JSON.stringify({ permissionMode: norm }),
+    })
+      .catch((err) => {
+        if (state.permissionSyncGenByConv.get(convId) !== syncGen) return;
+        applyLocalPermissionMode(convId, prevMode);
+        if (state.activeId === convId) {
+          syncPermissionTrigger();
+          if (state.permissionMenuOpen) renderPermissionPopover();
+        }
+        showToast(err?.message || t('同步权限模式失败'));
+      })
+      .finally(() => {
+        if (state.permissionSyncGenByConv.get(convId) === syncGen) {
+          state.permissionPendingByConv.delete(convId);
+        }
+      });
+  }
+
+  async function loadConversationPermission(cascadeId) {
+    if (!cascadeId || state.permissionPendingByConv.has(cascadeId)) return;
+    const syncGenAtStart = state.permissionSyncGenByConv.get(cascadeId) || 0;
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(cascadeId)}/permission`);
+      if (state.permissionPendingByConv.has(cascadeId)) return;
+      if ((state.permissionSyncGenByConv.get(cascadeId) || 0) !== syncGenAtStart) return;
+
+      const convMode = normalizePermissionMode(res?.permissionMode);
+      const convDefault = normalizePermissionMode(res?.defaultPermissionMode);
+      if (convDefault && state.activeId === cascadeId && state.activeSummary) {
+        state.activeSummary.defaultPermissionMode = convDefault;
+      }
+      const hit = state.conversations.find((c) => c.id === cascadeId);
+      if (convDefault && hit?.summary) {
+        hit.summary.defaultPermissionMode = convDefault;
+      }
+      if (convMode) {
+        if (res?.source && res.source !== 'annotations.permissionPreset') {
+          state.permissionMetaByConv.add(cascadeId);
+        } else {
+          state.permissionMetaByConv.delete(cascadeId);
+        }
+        applyLocalPermissionMode(cascadeId, convMode);
+      } else if (res && 'permissionMode' in res) {
+        state.permissionMetaByConv.delete(cascadeId);
+        applyLocalPermissionMode(cascadeId, '');
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      if (state.permissionLoadingConvId === cascadeId) {
+        state.permissionLoadingConvId = '';
+      }
+      if (state.activeId === cascadeId) {
+        syncPermissionTrigger();
+        if (state.permissionMenuOpen) renderPermissionPopover();
+      }
+    }
   }
 
   async function loadSettings() {
@@ -827,6 +986,20 @@
         .map(([id, summary]) => ({ id, summary }))
         .sort((a, b) => Date.parse(b.summary.lastModifiedTime || 0) - Date.parse(a.summary.lastModifiedTime || 0));
 
+      let permMapDirty = false;
+      for (const { id, summary } of state.conversations) {
+        if (state.permissionPendingByConv.has(id)) continue;
+        const serverMode = extractSummaryPermissionMode(summary);
+        if (serverMode) {
+          state.permissionMetaByConv.delete(id);
+          if (state.permissionModeByConv.get(id) !== serverMode) {
+            state.permissionModeByConv.set(id, serverMode);
+            permMapDirty = true;
+          }
+        }
+      }
+      if (permMapDirty) savePermissionModeMap(state.permissionModeByConv);
+
       if (state.activeId) {
         const hit = state.conversations.find((c) => c.id === state.activeId);
         if (hit) {
@@ -844,6 +1017,8 @@
           }
           state.activeSummary = summary;
           renderChatHeader();
+          syncPermissionTrigger();
+          if (state.permissionMenuOpen) renderPermissionPopover();
           if (isConversationRunning() !== prevRunning) {
             streamCtrl.scheduleRenderStream();
           }
@@ -884,6 +1059,17 @@
     state.activeId = cascadeId;
     const hit = state.conversations.find((c) => c.id === cascadeId);
     state.activeSummary = hit?.summary || null;
+    if (!state.permissionPendingByConv.has(cascadeId)) {
+      const serverMode = extractSummaryPermissionMode(state.activeSummary);
+      if (serverMode && state.permissionModeByConv.get(cascadeId) !== serverMode) {
+        state.permissionModeByConv.set(cascadeId, serverMode);
+        savePermissionModeMap(state.permissionModeByConv);
+      }
+    }
+    const hasKnownMode = Boolean(
+      state.permissionModeByConv.has(cascadeId) || extractSummaryPermissionMode(state.activeSummary)
+    );
+    state.permissionLoadingConvId = hasKnownMode ? '' : cascadeId;
     state.steps = [];
     state.baseOffset = 0;
     state.endOffset = 0;
@@ -909,6 +1095,7 @@
     updateBackButtonBadge();
     renderChatHeader();
     syncPermissionTrigger();
+    void loadConversationPermission(cascadeId);
     reportPresence();
 
     try {
@@ -1142,13 +1329,13 @@
         });
         targetId = created.cascadeId;
         state.activeId = targetId;
-        if (state.permissionModeByConv.has('__draft__')) {
-          state.permissionModeByConv.set(targetId, permMode);
-          savePermissionModeMap(state.permissionModeByConv);
-        }
+        state.permissionModeByConv.set(targetId, permMode);
+        state.permissionModeByConv.delete('__draft__');
+        savePermissionModeMap(state.permissionModeByConv);
         state.activeSummary = {
           summary: t('新会话'),
           status: 'CASCADE_RUN_STATUS_RUNNING',
+          permissionMode: permMode,
           workspaces: wsUri ? [{ workspaceFolderAbsoluteUri: wsUri }] : [],
         };
         state.wsRunning = true;
@@ -1466,6 +1653,11 @@
 
     state.activeId = '';
     state.activeSummary = null;
+    state.permissionLoadingConvId = '';
+    if (state.permissionModeByConv.delete('__draft__')) {
+      savePermissionModeMap(state.permissionModeByConv);
+    }
+    void loadSettings();
     state.steps = [];
     state.baseOffset = 0;
     state.endOffset = 0;
@@ -2229,6 +2421,7 @@
       loadHealth();
       modelCtrl.loadModels();
       loadConversations({ silent: true });
+      if (state.activeId) void loadConversationPermission(state.activeId);
       if (state.activeId && !state.wsConnected) {
         state.reconnectDelay = 300;
         connectWs(state.activeId, state.endOffset, state.gen);

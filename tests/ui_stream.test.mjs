@@ -1288,6 +1288,9 @@ export async function runUiStreamTests() {
 
     const fetchCalls = [];
     let lastWs = null;
+    let serverSummaries = {};
+    let serverConvPerm = null;
+    let pendingUncachedPerm = null;
     class MockWebSocket {
       constructor() {
         lastWs = this;
@@ -1334,7 +1337,19 @@ export async function runUiStreamTests() {
           return respond({ cascadeId: 'conv-new-1' });
         }
         if (url === '/api/conversations') {
-          return respond({ trajectorySummaries: {} });
+          return respond({ trajectorySummaries: serverSummaries });
+        }
+        if (url === '/api/conversations/conv-new-1/permission' && (opts.method || 'GET') === 'GET') {
+          return respond(serverConvPerm || { ok: true });
+        }
+        if (url === '/api/conversations/conv-uncached/permission' && (opts.method || 'GET') === 'GET') {
+          if (pendingUncachedPerm) return pendingUncachedPerm.promise;
+          return respond({
+            permissionMode: 'auto',
+            effectivePermissionMode: 'auto',
+            defaultPermissionMode: 'turbo',
+            source: 'executorMetadata.cascadeConfig',
+          });
         }
         return respond({ ok: true });
       },
@@ -1404,7 +1419,9 @@ export async function runUiStreamTests() {
     assert.equal(createCall?.body?.fileAccessGranted, true);
     assert.equal(msgCall?.body?.permissionMode, 'turbo');
     assert.equal(msgCall?.body?.fileAccessGranted, true);
-    assert.equal(JSON.parse(storage.get('aglr_perm_mode_by_conv') || '{}')['conv-new-1'], 'turbo');
+    const permMapAfterCreate = JSON.parse(storage.get('aglr_perm_mode_by_conv') || '{}');
+    assert.equal(permMapAfterCreate['conv-new-1'], 'turbo');
+    assert.equal(permMapAfterCreate['__draft__'], undefined);
 
     // 4. While running & input empty -> stop button replaces send button in composer
     assert.equal(composerStopBtn.classList.contains('hidden'), false);
@@ -1428,7 +1445,7 @@ export async function runUiStreamTests() {
     assert.equal(composerStopBtn.classList.contains('hidden'), true);
     assert.equal(sendBtn.classList.contains('hidden'), false);
 
-    // 8. Switch to Review ("请求审查") -> sends permissionMode='review' & fileAccessGranted=false
+    // 8. Switch to Review ("请求审查") -> immediately PATCHes /permission AND sends permissionMode='review'
     permBtn.dispatch('click', { stopPropagation() {} });
     permPopover.dispatch('click', {
       stopPropagation() {},
@@ -1436,15 +1453,18 @@ export async function runUiStreamTests() {
         closest: (sel) => (sel === '[data-pick-permission]' ? { dataset: { pickPermission: 'review' } } : null),
       },
     });
+    await flush();
     assert.equal(permBtn.classList.contains('is-review'), true);
     assert.equal(permLabel.textContent, '请求审查');
+    const reviewPatchCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/permission' && c.method === 'PATCH').at(-1);
+    assert.equal(reviewPatchCall?.body?.permissionMode, 'review');
     sendForm.dispatch('submit', { preventDefault() {} });
     await flush();
     const secondMsgCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/messages').at(-1);
     assert.equal(secondMsgCall?.body?.permissionMode, 'review');
     assert.equal(secondMsgCall?.body?.fileAccessGranted, false);
 
-    // 9. Switch back to Auto ("自动") -> sends permissionMode='auto' & fileAccessGranted=false
+    // 9. Switch back to Auto ("自动") -> immediately PATCHes /permission AND sends permissionMode='auto'
     permBtn.dispatch('click', { stopPropagation() {} });
     permPopover.dispatch('click', {
       stopPropagation() {},
@@ -1452,8 +1472,11 @@ export async function runUiStreamTests() {
         closest: (sel) => (sel === '[data-pick-permission]' ? { dataset: { pickPermission: 'auto' } } : null),
       },
     });
+    await flush();
     assert.equal(permBtn.classList.contains('is-auto'), true);
     assert.equal(permLabel.textContent, '自动');
+    const autoPatchCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/permission' && c.method === 'PATCH').at(-1);
+    assert.equal(autoPatchCall?.body?.permissionMode, 'auto');
     composerInput.value = '继续';
     composerInput.dispatch('input');
     sendForm.dispatch('submit', { preventDefault() {} });
@@ -1461,5 +1484,103 @@ export async function runUiStreamTests() {
     const thirdMsgCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/messages').at(-1);
     assert.equal(thirdMsgCall?.body?.permissionMode, 'auto');
     assert.equal(thirdMsgCall?.body?.fileAccessGranted, false);
+
+    // 10. Desktop changes conversation permission preset -> mobile syncs it on refresh
+    serverSummaries = {
+      'conv-new-1': {
+        summary: 'Desktop synced',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: '2026-12-30T23:00:00Z',
+        annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' },
+      },
+    };
+    getEl('btn-refresh-list').dispatch('click');
+    await flush();
+    assert.equal(permBtn.classList.contains('is-turbo'), true);
+    assert.equal(permLabel.textContent, '极速');
+    assert.equal(JSON.parse(storage.get('aglr_perm_mode_by_conv') || '{}')['conv-new-1'], 'turbo');
+
+    // 11. Desktop clears per-conversation override (reported by GET /permission) -> clears stale localStorage
+    serverSummaries = {
+      'conv-new-1': {
+        summary: 'Desktop synced',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: '2026-12-30T23:05:00Z',
+        permissionSynced: true,
+        defaultPermissionMode: 'review',
+      },
+    };
+    serverConvPerm = {
+      permissionMode: '',
+      effectivePermissionMode: 'review',
+      defaultPermissionMode: 'review',
+      source: 'project.settings.permissionPreset',
+    };
+    permBtn.dispatch('click', { stopPropagation() {} });
+    await flush();
+    assert.equal(permBtn.classList.contains('is-review'), true);
+    assert.equal(permLabel.textContent, '请求审查');
+    assert.equal(JSON.parse(storage.get('aglr_perm_mode_by_conv') || '{}')['conv-new-1'], undefined);
+
+    // 12. Per-conversation GET /permission (from ExecutorMetadata) overrides global Turbo default and survives list poll
+    permBtn.dispatch('click', { stopPropagation() {} }); // close popover from step 11
+    serverConvPerm = {
+      permissionMode: 'auto',
+      effectivePermissionMode: 'auto',
+      defaultPermissionMode: 'turbo',
+      source: 'executorMetadata.cascadeConfig',
+    };
+    permBtn.dispatch('click', { stopPropagation() {} }); // re-open popover -> triggers GET /permission
+    await flush();
+    assert.equal(permBtn.classList.contains('is-auto'), true);
+    assert.equal(permLabel.textContent, '自动');
+    // Subsequent list poll with no annotation must not wipe metadata-derived conversation permission
+    getEl('btn-refresh-list').dispatch('click');
+    await flush();
+    assert.equal(permBtn.classList.contains('is-auto'), true);
+    assert.equal(permLabel.textContent, '自动');
+
+    // 13. Opening an uncached conversation shows neutral loading state (never flashes global default) until GET /permission resolves
+    serverSummaries = {
+      'conv-uncached': {
+        summary: 'Fresh conversation',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: '2026-12-30T23:10:00Z',
+        permissionSynced: true,
+      },
+    };
+    getEl('btn-refresh-list').dispatch('click');
+    await flush();
+    let resolveUncached;
+    pendingUncachedPerm = {
+      promise: new Promise((resolve) => {
+        resolveUncached = resolve;
+      }),
+    };
+    getEl('conv-list').dispatch('click', {
+      target: {
+        closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-uncached' } } : null),
+      },
+    });
+    assert.equal(permBtn.classList.contains('is-loading'), true);
+    assert.equal(permBtn.classList.contains('is-turbo'), false);
+    assert.equal(permLabel.textContent, '···');
+
+    resolveUncached({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          permissionMode: 'auto',
+          effectivePermissionMode: 'auto',
+          defaultPermissionMode: 'turbo',
+          source: 'executorMetadata.cascadeConfig',
+        }),
+    });
+    pendingUncachedPerm = null;
+    await flush();
+    assert.equal(permBtn.classList.contains('is-loading'), false);
+    assert.equal(permBtn.classList.contains('is-auto'), true);
+    assert.equal(permLabel.textContent, '自动');
   });
 }
