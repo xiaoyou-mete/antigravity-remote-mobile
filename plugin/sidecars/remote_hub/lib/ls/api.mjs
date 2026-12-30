@@ -28,6 +28,80 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 10;
 const CONV_RE = /^\/api\/conversations\/([^/]+)(?:\/(.*))?$/;
 
+function trimQuotaSubObject(src) {
+  if (!src || typeof src !== 'object') return undefined;
+  const out = {};
+  if (typeof src.remainingFraction === 'number') out.remainingFraction = src.remainingFraction;
+  if (typeof src.resetTime === 'string' && src.resetTime) out.resetTime = src.resetTime;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function trimModelConfigData(raw) {
+  if (!raw || typeof raw !== 'object') return { clientModelConfigs: [] };
+  const clientModelConfigs = (Array.isArray(raw.clientModelConfigs) ? raw.clientModelConfigs : []).map((cfg) => {
+    const out = {};
+    if (typeof cfg?.label === 'string') out.label = cfg.label;
+    if (typeof cfg?.modelId === 'string' && cfg.modelId) out.modelId = cfg.modelId;
+    if (typeof cfg?.modelOrAlias?.model === 'string') {
+      out.modelOrAlias = { model: cfg.modelOrAlias.model };
+    }
+    if (cfg?.isRecommended) out.isRecommended = true;
+    if (cfg?.supportsImages) out.supportsImages = true;
+    if (typeof cfg?.tagTitle === 'string' && cfg.tagTitle) out.tagTitle = cfg.tagTitle;
+    if (typeof cfg?.tagDescription === 'string' && cfg.tagDescription) out.tagDescription = cfg.tagDescription;
+    if (cfg?.quotaInfo && typeof cfg.quotaInfo === 'object') {
+      const qi = {};
+      if (typeof cfg.quotaInfo.remainingFraction === 'number') qi.remainingFraction = cfg.quotaInfo.remainingFraction;
+      if (typeof cfg.quotaInfo.resetTime === 'string' && cfg.quotaInfo.resetTime) qi.resetTime = cfg.quotaInfo.resetTime;
+      if (typeof cfg.quotaInfo.weeklyRemainingFraction === 'number') {
+        qi.weeklyRemainingFraction = cfg.quotaInfo.weeklyRemainingFraction;
+      }
+      if (typeof cfg.quotaInfo.weeklyResetTime === 'string' && cfg.quotaInfo.weeklyResetTime) {
+        qi.weeklyResetTime = cfg.quotaInfo.weeklyResetTime;
+      }
+      const wqi = trimQuotaSubObject(cfg.quotaInfo.weeklyQuotaInfo);
+      if (wqi) qi.weeklyQuotaInfo = wqi;
+      const wq = trimQuotaSubObject(cfg.quotaInfo.weeklyQuota);
+      if (wq) qi.weeklyQuota = wq;
+      if (Object.keys(qi).length) out.quotaInfo = qi;
+    }
+    const topWeekly = trimQuotaSubObject(cfg?.weeklyQuotaInfo);
+    if (topWeekly) out.weeklyQuotaInfo = topWeekly;
+    return out;
+  });
+
+  const result = { clientModelConfigs };
+  if (Array.isArray(raw.clientModelSorts) && raw.clientModelSorts.length) {
+    result.clientModelSorts = raw.clientModelSorts.map((sort) => ({
+      groups: (Array.isArray(sort?.groups) ? sort.groups : []).map((g) => ({
+        modelLabels: Array.isArray(g?.modelLabels) ? g.modelLabels : [],
+      })),
+    }));
+  }
+  if (raw.groupedModels && typeof raw.groupedModels === 'object') {
+    const grouped = {};
+    for (const [key, def] of Object.entries(raw.groupedModels)) {
+      if (!def || typeof def !== 'object') continue;
+      const entry = {};
+      if (typeof def.displayName === 'string') entry.displayName = def.displayName;
+      if (Array.isArray(def.supportedThinkingLevels) && def.supportedThinkingLevels.length) {
+        entry.supportedThinkingLevels = def.supportedThinkingLevels.map((lvl) => ({
+          ...(typeof lvl?.thinkingSuffix === 'string' ? { thinkingSuffix: lvl.thinkingSuffix } : {}),
+          ...(typeof lvl?.thinkingDisplayName === 'string' ? { thinkingDisplayName: lvl.thinkingDisplayName } : {}),
+        }));
+      }
+      grouped[key] = entry;
+    }
+    if (Object.keys(grouped).length) result.groupedModels = grouped;
+  }
+  if (typeof raw.defaultOverrideModelConfig?.modelOrAlias?.model === 'string') {
+    result.defaultOverrideModelConfig = {
+      modelOrAlias: { model: raw.defaultOverrideModelConfig.modelOrAlias.model },
+    };
+  }
+  return result;
+}
+
 function sanitizeMediaList(rawMedia) {
   if (rawMedia === undefined || rawMedia === null) return [];
   if (!Array.isArray(rawMedia)) {
@@ -203,7 +277,8 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
     try {
       if (method === 'GET' && pathname === '/api/health') {
         const t0 = Date.now();
-        const lsInstances = await router.discovery.getInstances(true);
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const lsInstances = await router.discovery.getInstances(forceRefresh);
         return sendJson(res, 200, {
           status: 'ok',
           ls: { latencyMs: Date.now() - t0, uptime: process.uptime() },
@@ -218,7 +293,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
       }
 
       if (method === 'GET' && pathname === '/api/models') {
-        return sendJson(res, 200, await router.rpcAny('GetCascadeModelConfigData'));
+        return sendJson(res, 200, trimModelConfigData(await router.rpcAny('GetCascadeModelConfigData')));
       }
 
       if (method === 'GET' && pathname === '/api/quota') {
@@ -371,6 +446,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
 
         if (rest === 'stop' && method === 'POST') {
           signals.emit('user_cancel', id);
+          signals.emit('conversations_dirty', id);
           return sendJson(res, 200, await router.rpcForConversation('CancelCascadeInvocation', id, { cascadeId: id }));
         }
 
@@ -384,6 +460,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
             conversationPermissionCache.delete(id);
             return result;
           });
+          signals.emit('conversations_dirty', id);
           return sendJson(res, 200, data);
         }
 
@@ -470,6 +547,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
               router.conversationAffinity.set(newCascadeId, uriToWorkspaceId(wsUri));
             }
             signals.emit('activate', newCascadeId);
+            signals.emit('conversations_dirty', newCascadeId);
           }
           return sendJson(res, 200, { ...data, newCascadeId, cascadeId: newCascadeId });
         }
@@ -604,6 +682,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
             return result;
           });
           signals.emit('activate', id);
+          signals.emit('conversations_dirty', id);
           return sendJson(res, 200, data);
         }
       }

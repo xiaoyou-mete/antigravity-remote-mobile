@@ -40,6 +40,7 @@
   const PAGE_SIZE = 100;
   const THEME_KEY = 'aglr_theme';
   const MODEL_KEY = 'aglr_model';
+  const MODEL_MAP_KEY = 'aglr_model_by_conv';
   const PERM_MODE_MAP_KEY = 'aglr_perm_mode_by_conv';
   const COMPOSER_DRAFT_MAP_KEY = 'aglr_composer_drafts';
   const MAX_PERM_MODE_ENTRIES = 200;
@@ -264,6 +265,32 @@
     );
   }
 
+  function loadModelByConvMap() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(MODEL_MAP_KEY) || '{}');
+      const map = new Map();
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, model] of Object.entries(parsed)) {
+          if (id && typeof model === 'string' && model.trim()) {
+            map.set(id, model.trim());
+          }
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  function saveModelByConvMap(map) {
+    try {
+      const entries = [...map.entries()].slice(-200);
+      localStorage.setItem(MODEL_MAP_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   function loadPermissionModeMap() {
     try {
       const raw = JSON.parse(localStorage.getItem(PERM_MODE_MAP_KEY) || '{}');
@@ -330,6 +357,10 @@
     quota: [],
     quotaError: '',
     selectedModel: localStorage.getItem(MODEL_KEY) || '',
+    defaultSelectedModel: localStorage.getItem(MODEL_KEY) || '',
+    serverDefaultModel: '',
+    modelByConv: loadModelByConvMap(),
+    modelDirtyByConv: new Set(),
     defaultPermissionMode: 'auto',
     workspacePermissionModes: {},
     permissionModeByConv: loadPermissionModeMap(),
@@ -381,7 +412,12 @@
     seenById: loadSeenMap(),
     unreadIds: loadUnreadSet(),
     prevStatusById: new Map(),
-    listPollTimer: null,
+    lsCount: null,
+    sseConnected: false,
+    fallbackPollTimer: null,
+    presenceTimer: null,
+    lastPresenceSig: '',
+    lastPresenceAt: 0,
     clientId: `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     notifySource: null,
     notifyBannerTimer: null,
@@ -528,25 +564,7 @@
     return true;
   }
 
-  function notifyConversationRead(id, stepCount = 0) {
-    if (!id) return;
-    try {
-      const headers = { 'Content-Type': 'application/json' };
-      const savedSession = getSavedSession();
-      if (savedSession) headers['X-AGLR-Session'] = savedSession;
-      fetch('/api/notifications/read', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers,
-        body: JSON.stringify({ conversationId: id, stepCount: Number(stepCount || 0) }),
-      }).catch(() => {});
-    } catch {
-      // non-fatal
-    }
-  }
-
-  function markConversationSeen(id, summary, { stepsOverride = 0, nowFallback = false, syncServer = true } = {}) {
+  function markConversationSeen(id, summary, { stepsOverride = 0, nowFallback = false } = {}) {
     if (!id) return false;
     let changed = false;
     if (state.unreadIds.delete(id)) {
@@ -561,9 +579,6 @@
       state.seenById.set(id, { ts: nextTs, steps: nextSteps });
       saveSeenMap(state.seenById);
       changed = true;
-    }
-    if (syncServer) {
-      notifyConversationRead(id, nextSteps);
     }
     return changed;
   }
@@ -683,6 +698,7 @@
             stepsOverride: state.endOffset,
             nowFallback: true,
           });
+          reportPresence({ force: true });
         } else if (!state.unreadIds.has(state.activeId)) {
           state.unreadIds.add(state.activeId);
           saveUnreadSet(state.unreadIds);
@@ -696,10 +712,8 @@
     }
     renderChatHeader();
     streamCtrl.scheduleRenderStream();
-    if (!next && refreshOnIdle) {
+    if (!next && refreshOnIdle && !state.sseConnected) {
       loadConversations({ silent: true });
-      if (state.activeId) void loadConversationPermission(state.activeId);
-      modelCtrl.loadModels();
     }
   }
 
@@ -986,6 +1000,9 @@
         state.permissionMetaByConv.delete(cascadeId);
         applyLocalPermissionMode(cascadeId, '');
       }
+      if (typeof res?.model === 'string' && res.model.trim()) {
+        applyServerConversationModel(cascadeId, res.model);
+      }
     } catch {
       // non-fatal
     } finally {
@@ -1057,12 +1074,64 @@
     syncComposerActionState();
   }
 
+  function getDefaultModelForDraft() {
+    return state.defaultSelectedModel || state.serverDefaultModel || '';
+  }
+
+  function extractModelFromSteps(steps) {
+    if (!Array.isArray(steps) || !steps.length) return '';
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const md = steps[i]?.metadata;
+      if (!md || typeof md !== 'object') continue;
+      const raw =
+        (typeof md.requestedModel?.model === 'string' && md.requestedModel.model.trim()) ||
+        (typeof md.generatorModel === 'string' && md.generatorModel.trim()) ||
+        '';
+      if (raw) return raw;
+    }
+    return '';
+  }
+
+  function syncModelForConversation(cascadeId) {
+    const saved = cascadeId ? state.modelByConv.get(cascadeId) || '' : '';
+    const candidate = saved || getDefaultModelForDraft();
+    const resolved = candidate ? modelCtrl.resolveKnownModelId(candidate) || candidate : '';
+    state.selectedModel = resolved || getDefaultModelForDraft();
+    modelCtrl.renderModelTrigger();
+    if (state.modelMenuOpen) modelCtrl.renderModelPicker();
+  }
+
+  function applyServerConversationModel(cascadeId, rawModel) {
+    if (!cascadeId || state.modelDirtyByConv.has(cascadeId)) return;
+    const resolved = modelCtrl.resolveKnownModelId(rawModel);
+    if (!resolved) return;
+    if (state.modelByConv.get(cascadeId) !== resolved) {
+      state.modelByConv.set(cascadeId, resolved);
+      saveModelByConvMap(state.modelByConv);
+    }
+    if (state.activeId === cascadeId && state.selectedModel !== resolved) {
+      state.selectedModel = resolved;
+      modelCtrl.renderModelTrigger();
+      if (state.modelMenuOpen) modelCtrl.renderModelPicker();
+    }
+  }
+
   const modelCtrl = createModelController({
     state,
     $,
     esc,
     api,
     modelKey: MODEL_KEY,
+    onSelectModel: (modelId) => {
+      if (state.activeId) {
+        state.modelByConv.set(state.activeId, modelId);
+        state.modelDirtyByConv.add(state.activeId);
+        saveModelByConvMap(state.modelByConv);
+      } else {
+        state.defaultSelectedModel = modelId;
+        localStorage.setItem(MODEL_KEY, modelId);
+      }
+    },
   });
 
   const { renderConversationList } = createSidebarRenderer({ state, $, esc });
@@ -1091,16 +1160,14 @@
     onRendered: renderChatHeader,
   });
 
-  async function loadHealth() {
-    try {
-      const h = await api('/api/health');
-      const lsCount = Array.isArray(h.languageServers) ? h.languageServers.length : 0;
-      if (lsCount > 0) {
-        setStatusDot('health-pill', 'ok', t('已连接 {count} 个 Language Server', { count: lsCount }));
-      } else {
-        setStatusDot('health-pill', 'err', t('未发现 Language Server'));
-      }
-    } catch {
+  function renderHealthPill() {
+    if (state.lsCount === null) {
+      setStatusDot('health-pill', 'connecting', t('连接中'));
+    } else if (state.lsCount > 0) {
+      setStatusDot('health-pill', 'ok', t('已连接 {count} 个 Language Server', { count: state.lsCount }));
+    } else if (state.lsCount === 0) {
+      setStatusDot('health-pill', 'err', t('未发现 Language Server'));
+    } else {
       setStatusDot('health-pill', 'err', t('Language Server 离线'));
     }
   }
@@ -1116,58 +1183,69 @@
     }
   }
 
+  function applyConversationsPayload(res) {
+    if (!res || typeof res !== 'object') return;
+    if (typeof res.lsCount === 'number') {
+      state.lsCount = res.lsCount;
+      renderHealthPill();
+    }
+    const summaries = res.trajectorySummaries || {};
+    state.conversations = Object.entries(summaries)
+      .filter(([id, summary]) => isVisibleConversation(id, summary, state.activeId))
+      .map(([id, summary]) => ({ id, summary }))
+      .sort((a, b) => Date.parse(b.summary.lastModifiedTime || 0) - Date.parse(a.summary.lastModifiedTime || 0));
+
+    let permMapDirty = false;
+    for (const { id, summary } of state.conversations) {
+      if (state.permissionPendingByConv.has(id)) continue;
+      const serverMode = extractSummaryPermissionMode(summary);
+      if (serverMode) {
+        state.permissionMetaByConv.delete(id);
+        if (state.permissionModeByConv.get(id) !== serverMode) {
+          state.permissionModeByConv.set(id, serverMode);
+          permMapDirty = true;
+        }
+      }
+    }
+    if (permMapDirty) savePermissionModeMap(state.permissionModeByConv);
+
+    if (state.activeId) {
+      const hit = state.conversations.find((c) => c.id === state.activeId);
+      if (hit) {
+        const prevRunning = isConversationRunning();
+        const summary = { ...hit.summary };
+        if (state.wsConnected && state.wsStatusKnown) {
+          summary.status = state.wsRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
+          summary.activeSubagents = state.wsActiveSubagents;
+          const trajId = summary.trajectoryId || state.activeId;
+          summary.waitingForUser = state.steps.some(
+            (s, i) =>
+              s.status === 'CORTEX_STEP_STATUS_WAITING' &&
+              !state.respondedKeys.has(approvalKey(s, state.baseOffset + i, trajId))
+          );
+          hit.summary = summary;
+        }
+        state.activeSummary = summary;
+        renderChatHeader();
+        syncPermissionTrigger();
+        if (state.permissionMenuOpen) renderPermissionPopover();
+        if (isConversationRunning() !== prevRunning) {
+          streamCtrl.scheduleRenderStream();
+        }
+      }
+    }
+    reconcileConversationStatuses(state.conversations);
+    renderConversationList();
+    updateBackButtonBadge();
+  }
+
   async function loadConversations({ silent = false } = {}) {
     try {
       const res = await api('/api/conversations');
-      const summaries = res.trajectorySummaries || {};
-      state.conversations = Object.entries(summaries)
-        .filter(([id, summary]) => isVisibleConversation(id, summary, state.activeId))
-        .map(([id, summary]) => ({ id, summary }))
-        .sort((a, b) => Date.parse(b.summary.lastModifiedTime || 0) - Date.parse(a.summary.lastModifiedTime || 0));
-
-      let permMapDirty = false;
-      for (const { id, summary } of state.conversations) {
-        if (state.permissionPendingByConv.has(id)) continue;
-        const serverMode = extractSummaryPermissionMode(summary);
-        if (serverMode) {
-          state.permissionMetaByConv.delete(id);
-          if (state.permissionModeByConv.get(id) !== serverMode) {
-            state.permissionModeByConv.set(id, serverMode);
-            permMapDirty = true;
-          }
-        }
-      }
-      if (permMapDirty) savePermissionModeMap(state.permissionModeByConv);
-
-      if (state.activeId) {
-        const hit = state.conversations.find((c) => c.id === state.activeId);
-        if (hit) {
-          const prevRunning = isConversationRunning();
-          const summary = { ...hit.summary };
-          if (state.wsConnected && state.wsStatusKnown) {
-            summary.status = state.wsRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE';
-            summary.activeSubagents = state.wsActiveSubagents;
-            const trajId = summary.trajectoryId || state.activeId;
-            summary.waitingForUser = state.steps.some(
-              (s, i) =>
-                s.status === 'CORTEX_STEP_STATUS_WAITING' &&
-                !state.respondedKeys.has(approvalKey(s, state.baseOffset + i, trajId))
-            );
-            hit.summary = summary;
-          }
-          state.activeSummary = summary;
-          renderChatHeader();
-          syncPermissionTrigger();
-          if (state.permissionMenuOpen) renderPermissionPopover();
-          if (isConversationRunning() !== prevRunning) {
-            streamCtrl.scheduleRenderStream();
-          }
-        }
-      }
-      reconcileConversationStatuses(state.conversations);
-      renderConversationList();
-      updateBackButtonBadge();
+      applyConversationsPayload(res);
     } catch (err) {
+      state.lsCount = -1;
+      renderHealthPill();
       if (!silent) showToast(err.message || t('加载会话列表失败'));
       if (!state.conversations.length && $('conv-list')) {
         $('conv-list').innerHTML = `<div class="list-empty">${esc(err.message || t('无法连接 Antigravity Language Server'))}</div>`;
@@ -1242,6 +1320,7 @@
     renderConversationList();
     updateBackButtonBadge();
     renderChatHeader();
+    syncModelForConversation(cascadeId);
     syncPermissionTrigger();
     void loadConversationPermission(cascadeId);
     reportPresence();
@@ -1260,6 +1339,10 @@
       state.baseOffset = offset;
       state.endOffset = offset + fetched.length;
       state.hasMore = offset > 0;
+      if (!state.modelByConv.has(cascadeId) && !state.modelDirtyByConv.has(cascadeId)) {
+        const stepModel = extractModelFromSteps(fetched);
+        if (stepModel) applyServerConversationModel(cascadeId, stepModel);
+      }
 
       streamCtrl.renderStream();
       if (scrollToApproval) {
@@ -1335,6 +1418,7 @@
       $('ws-banner')?.classList.add('hidden');
       setStatusDot('ws-pill', 'ok', t('实时流已连接'));
       ws.send(JSON.stringify({ type: 'sync', fromOffset }));
+      reportPresence({ force: true });
     };
 
     ws.onmessage = (ev) => {
@@ -1510,12 +1594,17 @@
           fileAccessGranted,
         }),
       });
+      if (state.selectedModel) {
+        state.modelByConv.set(targetId, state.selectedModel);
+        saveModelByConvMap(state.modelByConv);
+      }
+      state.modelDirtyByConv.delete(targetId);
       if (wasDraft) {
         connectWs(targetId, 0, state.gen);
       } else if (!state.wsConnected) {
         openConversation(targetId);
       }
-      loadConversations({ silent: true });
+      if (!state.sseConnected) loadConversations({ silent: true });
     } catch (err) {
       const hit = state.optimisticMsgs.find((m) => m.optimisticId === optimisticId);
       if (hit) hit.status = 'failed';
@@ -1562,6 +1651,10 @@
         }),
       });
       const newId = res?.newCascadeId || res?.cascadeId || '';
+      if (newId && state.selectedModel) {
+        state.modelByConv.set(newId, state.selectedModel);
+        saveModelByConvMap(state.modelByConv);
+      }
       await loadConversations({ silent: true });
       if (newId) {
         showToast(t('已创建分支会话'));
@@ -1661,7 +1754,7 @@
         body: JSON.stringify({ stepIndex: targetStep }),
       });
       await openConversation(activeId);
-      loadConversations({ silent: true });
+      if (!state.sseConnected) loadConversations({ silent: true });
       if (draftText) {
         const input = $('composer-input');
         if (input) {
@@ -1842,6 +1935,7 @@
     setStatusDot('ws-pill', 'ok', t('就绪'));
     renderConversationList();
     renderChatHeader();
+    syncModelForConversation('');
     syncPermissionTrigger();
     reportPresence();
     $('composer-input')?.focus();
@@ -1858,7 +1952,7 @@
     wsPickerCtrl.syncTrigger();
     if (state.workspaceMenuOpen) wsPickerCtrl.renderPopover();
     streamCtrl.renderStream();
-    loadHealth();
+    renderHealthPill();
     if (state.activeId) {
       const rawTitle = state.activeSummary?.summary || '';
       const titleEl = $('chat-title');
@@ -1894,7 +1988,6 @@
   }
 
   $('btn-refresh-list')?.addEventListener('click', () => {
-    loadHealth();
     loadConversations();
     showToast(t('已刷新'));
   });
@@ -1986,6 +2079,8 @@
         await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (state.unreadIds.delete(id)) saveUnreadSet(state.unreadIds);
         if (state.seenById.delete(id)) saveSeenMap(state.seenById);
+        if (state.modelByConv.delete(id)) saveModelByConvMap(state.modelByConv);
+        state.modelDirtyByConv.delete(id);
         clearComposerDraft(id);
         state.prevStatusById.delete(id);
         if (state.activeId === id) {
@@ -1998,7 +2093,7 @@
           $('view-app').classList.remove('in-chat');
           renderChatHeader();
         }
-        loadConversations({ silent: true });
+        if (!state.sseConnected) loadConversations({ silent: true });
         showToast(t('已删除会话'));
       } catch (err) {
         showToast(err.message || t('删除失败'));
@@ -2014,8 +2109,8 @@
     $('view-app').classList.remove('in-chat');
     renderConversationList();
     updateBackButtonBadge();
-    reportPresence();
-    loadConversations({ silent: true });
+    reportPresence({ force: true });
+    if (!state.sseConnected) loadConversations({ silent: true });
   });
 
   $('btn-composer-stop')?.addEventListener('click', stopActiveConversation);
@@ -2501,25 +2596,51 @@
     hideInAppBanner();
   });
 
-  function reportPresence({ beacon = false, forceHidden = false } = {}) {
+  const PRESENCE_HEARTBEAT_MS = 15_000;
+  const PRESENCE_DEDUPE_MS = 2_000;
+  const FALLBACK_POLL_MS = 15_000;
+
+  function reportPresence({ beacon = false, forceHidden = false, force = false } = {}) {
     try {
       const visible = forceHidden ? false : document.visibilityState === 'visible';
       const activeId = state.activeId || '';
       const viewingActive = Boolean(visible && activeId && isViewingConversation(activeId));
       const stepCount = viewingActive ? Math.max(state.endOffset || 0, Number(state.activeSummary?.stepCount || 0)) : 0;
-      const payload = JSON.stringify({
+      const msg = {
         clientId: state.clientId,
         visible,
         activeId,
         viewingActive,
         stepCount,
-      });
+      };
+      const payload = JSON.stringify(msg);
+      const now = Date.now();
+      if (!force && !beacon && payload === state.lastPresenceSig && now - state.lastPresenceAt < PRESENCE_DEDUPE_MS) {
+        return;
+      }
+      state.lastPresenceSig = payload;
+      state.lastPresenceAt = now;
+
       const savedSession = getSavedSession();
       if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         const qs = savedSession ? `?session=${encodeURIComponent(savedSession)}` : '';
         const body = typeof Blob === 'function' ? new Blob([payload], { type: 'application/json' }) : payload;
         navigator.sendBeacon(`/api/notifications/presence${qs}`, body);
         return;
+      }
+      if (
+        !beacon &&
+        state.wsConnected &&
+        state.ws &&
+        typeof state.ws.send === 'function' &&
+        (state.ws.readyState === undefined || state.ws.readyState === 1)
+      ) {
+        try {
+          state.ws.send(JSON.stringify({ type: 'presence', ...msg }));
+          return;
+        } catch {
+          // Fall back to HTTP below if the socket just closed
+        }
       }
       const headers = { 'Content-Type': 'application/json' };
       if (savedSession) headers['X-AGLR-Session'] = savedSession;
@@ -2535,8 +2656,41 @@
     }
   }
 
+  function syncFallbackPoll() {
+    if (state.sseConnected) {
+      clearTimeout(state.fallbackPollTimer);
+      state.fallbackPollTimer = null;
+      return;
+    }
+    if (state.fallbackPollTimer) return;
+    state.fallbackPollTimer = setTimeout(() => {
+      state.fallbackPollTimer = null;
+      if (state.sseConnected) return;
+      if (document.visibilityState === 'visible') {
+        loadConversations({ silent: true }).finally(syncFallbackPoll);
+      } else {
+        syncFallbackPoll();
+      }
+    }, FALLBACK_POLL_MS);
+  }
+
+  function schedulePresenceHeartbeat() {
+    clearTimeout(state.presenceTimer);
+    state.presenceTimer = setTimeout(() => {
+      state.presenceTimer = null;
+      if (document.visibilityState === 'visible') {
+        reportPresence({ force: true });
+      }
+      schedulePresenceHeartbeat();
+    }, PRESENCE_HEARTBEAT_MS);
+  }
+
   function connectNotificationStream() {
-    if (typeof EventSource !== 'function') return;
+    if (typeof EventSource !== 'function') {
+      state.sseConnected = false;
+      syncFallbackPoll();
+      return;
+    }
     if (state.notifySource) {
       try {
         state.notifySource.close();
@@ -2550,7 +2704,32 @@
     state.notifySource = es;
 
     es.addEventListener('hello', () => {
+      state.sseConnected = true;
+      syncFallbackPoll();
       reportPresence();
+    });
+    es.addEventListener('conversations', (e) => {
+      let data;
+      try {
+        data = JSON.parse(e.data || '{}');
+      } catch {
+        return;
+      }
+      state.sseConnected = true;
+      syncFallbackPoll();
+      applyConversationsPayload(data);
+    });
+    es.addEventListener('health', (e) => {
+      let data;
+      try {
+        data = JSON.parse(e.data || '{}');
+      } catch {
+        return;
+      }
+      if (typeof data?.lsCount === 'number') {
+        state.lsCount = data.lsCount;
+        renderHealthPill();
+      }
     });
     es.addEventListener('revoked', () => {
       try {
@@ -2566,27 +2745,32 @@
       } catch {
         return;
       }
-      loadConversations({ silent: true });
+      if (!state.sseConnected) loadConversations({ silent: true });
       if (!ev?.conversationId || !isViewingConversation(ev.conversationId)) {
         showInAppBanner(ev);
       }
     });
+    es.onerror = () => {
+      state.sseConnected = false;
+      syncFallbackPoll();
+    };
   }
 
   document.addEventListener('visibilitychange', () => {
     const isVisible = document.visibilityState === 'visible';
-    reportPresence({ beacon: !isVisible });
-    if (isVisible) {
-      if (state.activeId && isViewingConversation(state.activeId)) {
-        if (markConversationSeen(state.activeId, state.activeSummary, { stepsOverride: state.endOffset })) {
-          renderConversationList();
-          updateBackButtonBadge();
-        }
+    if (isVisible && state.activeId && isViewingConversation(state.activeId)) {
+      if (markConversationSeen(state.activeId, state.activeSummary, { stepsOverride: state.endOffset })) {
+        renderConversationList();
+        updateBackButtonBadge();
       }
-      loadHealth();
-      modelCtrl.loadModels();
-      loadConversations({ silent: true });
-      if (state.activeId) void loadConversationPermission(state.activeId);
+    }
+    reportPresence({ beacon: !isVisible, force: true });
+    if (isVisible) {
+      if (!state.models.length) modelCtrl.loadModels();
+      if (!state.sseConnected) loadConversations({ silent: true });
+      if (state.activeId && !state.permissionModeByConv.has(state.activeId)) {
+        void loadConversationPermission(state.activeId);
+      }
       if (state.activeId && !state.wsConnected) {
         state.reconnectDelay = 300;
         connectWs(state.activeId, state.endOffset, state.gen);
@@ -2594,10 +2778,11 @@
     }
   });
   window.addEventListener('pagehide', () => {
-    reportPresence({ beacon: true, forceHidden: true });
+    reportPresence({ beacon: true, forceHidden: true, force: true });
   });
   window.addEventListener('online', () => {
-    reportPresence();
+    reportPresence({ force: true });
+    if (!state.sseConnected) loadConversations({ silent: true });
     if (state.activeId && !state.wsConnected) {
       state.reconnectDelay = 300;
       connectWs(state.activeId, state.endOffset, state.gen);
@@ -2624,33 +2809,14 @@
     }
   }
 
-  function scheduleListPoll() {
-    clearTimeout(state.listPollTimer);
-    const hasActive = state.conversations.some(
-      ({ summary }) => summary?.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaitingSummary(summary)
-    );
-    const viewingList = isNarrowViewport() && !$('view-app')?.classList?.contains('in-chat');
-    const delay = hasActive || viewingList ? 4000 : 8000;
-    state.listPollTimer = setTimeout(() => {
-      if (document.visibilityState === 'visible') {
-        loadConversations({ silent: true }).finally(scheduleListPoll);
-        loadHealth();
-        reportPresence();
-      } else {
-        scheduleListPoll();
-      }
-    }, delay);
-  }
-
   // Boot
   restoreComposerDraft('__draft__');
   syncComposerActionState();
   syncPermissionTrigger();
   ensureSessionBackup();
-  loadHealth();
+  renderHealthPill();
   loadSettings();
   modelCtrl.loadModels();
-  modelCtrl.loadQuota();
   loadWorkspaces();
   connectNotificationStream();
   reportPresence();
@@ -2662,5 +2828,8 @@
         openConversation(targetId, { scrollToApproval: true });
       }
     })
-    .finally(scheduleListPoll);
+    .finally(() => {
+      syncFallbackPoll();
+      schedulePresenceHeartbeat();
+    });
 })();

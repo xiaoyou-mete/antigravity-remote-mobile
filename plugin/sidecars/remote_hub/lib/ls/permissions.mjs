@@ -314,6 +314,72 @@ export function extractPermissionModeFromGeneratorMetadataList(list) {
   return { mode: '', field: '' };
 }
 
+export function extractModelFromPlannerConfig(plannerConfig) {
+  if (!plannerConfig || typeof plannerConfig !== 'object') return '';
+  const planModel =
+    typeof plannerConfig.planModel === 'string' && plannerConfig.planModel.trim()
+      ? plannerConfig.planModel.trim()
+      : '';
+  const executionModel =
+    typeof plannerConfig.planExecuteConfig?.executionModel === 'string' &&
+    plannerConfig.planExecuteConfig.executionModel.trim()
+      ? plannerConfig.planExecuteConfig.executionModel.trim()
+      : '';
+  const requested =
+    typeof plannerConfig.requestedModel?.model === 'string' && plannerConfig.requestedModel.model.trim()
+      ? plannerConfig.requestedModel.model.trim()
+      : '';
+  if (executionModel && (planModel || requested)) {
+    return `orchestrator:${planModel || requested}`;
+  }
+  return requested || planModel;
+}
+
+export function extractModelFromExecutorMetadataList(list) {
+  if (!Array.isArray(list) || list.length === 0) return { model: '', field: '' };
+  for (let i = list.length - 1; i >= 0; i--) {
+    const entry = list[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const overrideModel = extractModelFromPlannerConfig(entry.requestOverrideConfig?.plannerConfig);
+    if (overrideModel) return { model: overrideModel, field: 'requestOverrideConfig' };
+    const cfgModel = extractModelFromPlannerConfig(entry.cascadeConfig?.plannerConfig);
+    if (cfgModel) return { model: cfgModel, field: 'cascadeConfig' };
+  }
+  return { model: '', field: '' };
+}
+
+export function extractModelFromGeneratorMetadataList(list) {
+  if (!Array.isArray(list) || list.length === 0) return { model: '', field: '' };
+  for (let i = list.length - 1; i >= 0; i--) {
+    const entry = list[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const plannerModel = extractModelFromPlannerConfig(entry.plannerConfig);
+    if (plannerModel) return { model: plannerModel, field: 'plannerConfig' };
+    const chatModel =
+      (typeof entry.chatModel?.model === 'string' && entry.chatModel.model.trim()) ||
+      (typeof entry.chatModel?.modelOrAlias?.model === 'string' && entry.chatModel.modelOrAlias.model.trim()) ||
+      (typeof entry.model === 'string' && entry.model.trim()) ||
+      '';
+    if (chatModel) return { model: chatModel, field: 'chatModel' };
+  }
+  return { model: '', field: '' };
+}
+
+function extractSummaryModel(summary) {
+  if (!summary || typeof summary !== 'object') return '';
+  const candidates = [
+    summary.annotations?.model,
+    summary.annotations?.requestedModel?.model,
+    summary.trajectoryMetadata?.model,
+    summary.trajectoryMetadata?.requestedModel?.model,
+    summary.requestedModel?.model,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  }
+  return '';
+}
+
 export async function fetchDefaultPermissionModeDetailed(router, homeDir = '') {
   const sources = {};
   const fetched = [];
@@ -453,9 +519,11 @@ export async function resolveConversationPermission(router, cascadeId, homeDir =
 
   let conversationMode = extractSummaryPermissionMode(summary);
   let source = conversationMode ? 'annotations.permissionPreset' : '';
+  let conversationModel = extractSummaryModel(summary);
+  let modelSource = conversationModel ? 'summary' : '';
 
-  // 2. Fallback to latest ExecutorMetadata (records the actual cascadeConfig used by Desktop/Mobile turns)
-  if (!conversationMode) {
+  // 2. Tail ExecutorMetadata (records the actual cascadeConfig permission & model used by Desktop/Mobile turns)
+  if (!conversationMode || !conversationModel) {
     try {
       const offset = numExecutorMeta > 0 ? Math.max(0, numExecutorMeta - 1) : 0;
       const execData = await router.rpcForConversation(
@@ -470,10 +538,19 @@ export async function resolveConversationPermission(router, cascadeId, homeDir =
         : Array.isArray(execData?.executorMetadatas)
           ? execData.executorMetadatas
           : [];
-      const hit = extractPermissionModeFromExecutorMetadataList(list);
-      if (hit.mode) {
-        conversationMode = hit.mode;
-        source = `executorMetadata.${hit.field}`;
+      if (!conversationMode) {
+        const hit = extractPermissionModeFromExecutorMetadataList(list);
+        if (hit.mode) {
+          conversationMode = hit.mode;
+          source = `executorMetadata.${hit.field}`;
+        }
+      }
+      if (!conversationModel) {
+        const mHit = extractModelFromExecutorMetadataList(list);
+        if (mHit.model) {
+          conversationModel = mHit.model;
+          modelSource = `executorMetadata.${mHit.field}`;
+        }
       }
     } catch {
       // Non-fatal
@@ -481,7 +558,7 @@ export async function resolveConversationPermission(router, cascadeId, homeDir =
   }
 
   // 3. Fallback to latest GeneratorMetadata
-  if (!conversationMode) {
+  if (!conversationMode || !conversationModel) {
     try {
       const offset = numGeneratorMeta > 0 ? Math.max(0, numGeneratorMeta - 1) : 0;
       const genData = await router.rpcForConversation(
@@ -492,10 +569,19 @@ export async function resolveConversationPermission(router, cascadeId, homeDir =
         true
       );
       const list = Array.isArray(genData?.generatorMetadata) ? genData.generatorMetadata : [];
-      const hit = extractPermissionModeFromGeneratorMetadataList(list);
-      if (hit.mode) {
-        conversationMode = hit.mode;
-        source = `generatorMetadata.${hit.field}`;
+      if (!conversationMode) {
+        const hit = extractPermissionModeFromGeneratorMetadataList(list);
+        if (hit.mode) {
+          conversationMode = hit.mode;
+          source = `generatorMetadata.${hit.field}`;
+        }
+      }
+      if (!conversationModel) {
+        const mHit = extractModelFromGeneratorMetadataList(list);
+        if (mHit.model) {
+          conversationModel = mHit.model;
+          modelSource = `generatorMetadata.${mHit.field}`;
+        }
       }
     } catch {
       // Non-fatal
@@ -527,5 +613,6 @@ export async function resolveConversationPermission(router, cascadeId, homeDir =
     source: source || defaultSource,
     defaultSource,
     ...(projectId ? { projectId } : {}),
+    ...(conversationModel ? { model: conversationModel, modelSource } : {}),
   };
 }

@@ -171,6 +171,7 @@ export function createRemoteHub({
 
   lsApi.signals.on('mobile_activity', (id) => notifications.touchMobileConversation(id));
   lsApi.signals.on('user_cancel', (id) => notifications.markUserCanceled(id));
+  lsApi.signals.on('conversations_dirty', () => notifications.wake());
 
   const auth = new AuthManager(dataDir, {
     onRevoke: (revokedIds) => {
@@ -500,19 +501,6 @@ export function createRemoteHub({
         }
         return sendJson(res, 200, notifications.updatePresence({ ...body, deviceId: device.id }));
       }
-      if (method === 'POST' && pathname === '/api/notifications/read') {
-        let body = {};
-        try {
-          body = await readJsonBody(req);
-        } catch (err) {
-          return sendJson(res, 400, { error: err.message });
-        }
-        return sendJson(
-          res,
-          200,
-          notifications.markConversationRead(body?.conversationId, { stepCount: body?.stepCount })
-        );
-      }
       const handled = await lsApi.handleRequest(req, res, url);
       if (!handled) sendJson(res, 404, { error: 'Not found' });
       return;
@@ -568,6 +556,16 @@ export function createRemoteHub({
 
     wsClients.add(client);
     client.on('close', () => wsClients.delete(client));
+    client.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg && msg.type === 'presence') {
+          notifications.updatePresence({ ...msg, deviceId: client.meta.deviceId });
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    });
     lsApi.attachStream(client, decodeURIComponent(streamMatch[1]));
   }
 

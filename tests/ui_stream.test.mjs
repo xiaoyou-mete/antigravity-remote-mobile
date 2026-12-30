@@ -2004,4 +2004,191 @@ export async function runUiStreamTests() {
     await openConv(s2, 'conv-a');
     assert.equal(s2.composerInput.value, '');
   });
+
+  await test('Per-conversation model selection restores each conversation model without leaking across switches', async () => {
+    const makeEl = (id = '') => {
+      const classes = new Set();
+      const listeners = new Map();
+      const attrs = new Map();
+      return {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        dataset: {},
+        style: {},
+        scrollHeight: 200,
+        scrollTop: 0,
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : force ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        dispatch: (ev, eventObj = {}) => {
+          for (const fn of listeners.get(ev) || []) fn(eventObj);
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) || '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+          return c;
+        },
+        insertBefore(c) {
+          this.children.push(c);
+          return c;
+        },
+        removeChild(c) {
+          this.children = this.children.filter((x) => x !== c);
+          return c;
+        },
+        focus() {},
+      };
+    };
+
+    const storage = new Map();
+    const elements = new Map();
+    const getEl = (id) => {
+      if (!elements.has(id)) elements.set(id, makeEl(id));
+      return elements.get(id);
+    };
+    const modelLabel = getEl('model-trigger-label');
+    const convList = getEl('conv-list');
+    const modelPopover = getEl('model-popover');
+    const btnNewConv = getEl('btn-new-conv');
+
+    const sandbox = {
+      window: {
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        addEventListener() {},
+      },
+      document: {
+        visibilityState: 'visible',
+        documentElement: { dataset: {}, lang: 'zh-CN', getAttribute: () => '', setAttribute() {} },
+        getElementById: getEl,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => makeEl(),
+        addEventListener() {},
+      },
+      navigator: { language: 'zh-CN' },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      },
+      fetch: async (url) => {
+        const respond = (obj) => ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(obj),
+          json: async () => obj,
+        });
+        if (url === '/api/models') {
+          return respond({
+            defaultOverrideModelConfig: { modelOrAlias: { model: 'neon-high' } },
+            clientModelConfigs: [
+              { label: 'Gemini Neon (High)', modelId: 'gemini-4-neon-high', modelOrAlias: { model: 'neon-high' } },
+              { label: 'Gemini Neon (Low)', modelId: 'gemini-4-neon-low', modelOrAlias: { model: 'neon-low' } },
+              { label: 'Claude Opus 4.6', modelId: 'claude-opus-4-6', modelOrAlias: { model: 'claude-opus' } },
+            ],
+          });
+        }
+        if (url === '/api/conversations') {
+          return respond({
+            lsCount: 1,
+            trajectorySummaries: {
+              'conv-a': { summary: 'Chat A', status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 1, lastModifiedTime: '2026-12-30T10:00:00Z' },
+              'conv-b': { summary: 'Chat B', status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 1, lastModifiedTime: '2026-12-30T10:01:00Z' },
+            },
+          });
+        }
+        if (url === '/api/conversations/conv-a/permission') {
+          return respond({ permissionMode: 'auto', effectivePermissionMode: 'auto', model: 'claude-opus' });
+        }
+        if (url === '/api/conversations/conv-b/permission') {
+          return respond({ permissionMode: 'auto', effectivePermissionMode: 'auto', model: 'neon-low' });
+        }
+        if (url.includes('/steps')) return respond({ steps: [], offset: 0 });
+        return respond({ ok: true, workspaceInfos: [] });
+      },
+      WebSocket: function MockWs() {
+        this.close = () => {};
+        this.send = () => {};
+      },
+      URLSearchParams,
+      console,
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', pathname: '/', search: '', hash: '', replace() {} },
+    };
+
+    for (const rel of [
+      '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
+    ]) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+    };
+    const openConv = async (id) => {
+      convList.dispatch('click', {
+        target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: id } } : null) },
+      });
+      await flush();
+    };
+    await flush();
+
+    // Default model on draft canvas
+    assert.equal(modelLabel.textContent, 'Gemini Neon (High)');
+
+    // Open conv-a -> loads conv-a's model (Claude Opus 4.6) from server metadata
+    await openConv('conv-a');
+    assert.equal(modelLabel.textContent, 'Claude Opus 4.6');
+
+    // Switch to conv-b -> loads conv-b's model (Gemini Neon (Low)), NOT conv-a's Claude Opus
+    await openConv('conv-b');
+    assert.equal(modelLabel.textContent, 'Gemini Neon (Low)');
+
+    // Switch back to conv-a -> restores Claude Opus 4.6 immediately
+    await openConv('conv-a');
+    assert.equal(modelLabel.textContent, 'Claude Opus 4.6');
+
+    // New draft restores default model (Gemini Neon (High))
+    btnNewConv.dispatch('click');
+    await flush();
+    assert.equal(modelLabel.textContent, 'Gemini Neon (High)');
+
+    // Unsent manual model change on conv-b survives switching away and back
+    await openConv('conv-b');
+    modelPopover.dispatch('click', {
+      stopPropagation() {},
+      target: { closest: (sel) => (sel === '[data-pick-model]' ? { dataset: { pickModel: 'claude-opus' } } : null) },
+    });
+    assert.equal(modelLabel.textContent, 'Claude Opus 4.6');
+    await openConv('conv-a');
+    await openConv('conv-b');
+    assert.equal(modelLabel.textContent, 'Claude Opus 4.6');
+  });
 }

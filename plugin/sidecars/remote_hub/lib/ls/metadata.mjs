@@ -132,13 +132,23 @@ export function withNormalizedConversationWorkspaces(summary) {
   return { ...summary, workspaces };
 }
 
+const PROJECT_NAME_CACHE_TTL_MS = 30_000;
+const projectNameCache = new Map();
+
 export async function getProjectNameMap(homeDir = homedir()) {
+  const now = Date.now();
+  const cached = projectNameCache.get(homeDir);
+  if (cached && now - cached.at <= PROJECT_NAME_CACHE_TTL_MS) {
+    return cached.map;
+  }
+
   const map = new Map();
   const projectsDir = join(homeDir, '.gemini', 'config', 'projects');
   let files;
   try {
     files = await readdir(projectsDir);
   } catch {
+    projectNameCache.set(homeDir, { at: now, map });
     return map;
   }
   for (const file of files) {
@@ -158,5 +168,6 @@ export async function getProjectNameMap(homeDir = homedir()) {
       // Ignore invalid json
     }
   }
+  projectNameCache.set(homeDir, { at: now, map });
   return map;
 }

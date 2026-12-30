@@ -208,6 +208,7 @@ export function createConversationHandlers({
 }) {
   const warmedAt = new Map();
   const WARM_TTL_MS = 60_000;
+  let listInFlight = null;
   const instances = async () => router.discovery.getInstances(false);
 
   /**
@@ -311,6 +312,14 @@ export function createConversationHandlers({
   }
 
   async function listConversations() {
+    if (listInFlight) return listInFlight;
+    listInFlight = computeListConversations().finally(() => {
+      listInFlight = null;
+    });
+    return listInFlight;
+  }
+
+  async function computeListConversations() {
     const csPromise = bridge?.hasConversationServiceConfig?.()
       ? bridge.callConversationService('ListConversations', {
           pageSize: MAX_TOTAL_CONVERSATIONS,
@@ -430,7 +439,7 @@ export function createConversationHandlers({
       }
       await enrichWaitingStates(finalMerged);
       attachActiveSubagents(finalMerged, collectActiveSubagentsByParent(merged, csRes.data.conversations));
-      return { trajectorySummaries: finalMerged };
+      return { trajectorySummaries: finalMerged, lsCount: lsInstances.length };
     }
 
     // Fallback path when ConversationService is unavailable
@@ -489,7 +498,7 @@ export function createConversationHandlers({
     await enrichWaitingStates(finalMerged);
     attachActiveSubagents(finalMerged, collectActiveSubagentsByParent(merged));
 
-    return { trajectorySummaries: finalMerged };
+    return { trajectorySummaries: finalMerged, lsCount: lsInstances.length };
   }
 
   /**

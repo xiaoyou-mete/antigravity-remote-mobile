@@ -99,22 +99,31 @@ export async function runLsDirectTests() {
             });
           case 'GetCascadeTrajectoryExecutorMetadatas':
             return reply(200, {
-              executorMetadata: ls.executorPreset
-                ? [
-                    {
-                      cascadeConfig: {
-                        plannerConfig: {
-                          toolConfig: {
-                            permissionConfig: {
-                              permissionsV2: true,
-                              effectivePermissionPreset: ls.executorPreset,
-                            },
+              executorMetadata:
+                ls.executorPreset || ls.executorModel
+                  ? [
+                      {
+                        cascadeConfig: {
+                          plannerConfig: {
+                            ...(ls.executorModel ? { requestedModel: { model: ls.executorModel } } : {}),
+                            ...(ls.executorModel && ls.executorExecutionModel
+                              ? { planModel: ls.executorModel, planExecuteConfig: { executionModel: ls.executorExecutionModel } }
+                              : {}),
+                            ...(ls.executorPreset
+                              ? {
+                                  toolConfig: {
+                                    permissionConfig: {
+                                      permissionsV2: true,
+                                      effectivePermissionPreset: ls.executorPreset,
+                                    },
+                                  },
+                                }
+                              : {}),
                           },
                         },
                       },
-                    },
-                  ]
-                : [],
+                    ]
+                  : [],
             });
           case 'GetCascadeTrajectoryGeneratorMetadata':
             return reply(200, { generatorMetadata: [] });
@@ -441,6 +450,7 @@ export async function runLsDirectTests() {
 
       ls.projectPreset = 'AGENT_PERMISSION_PRESET_AUTO';
       const convs = await apiJson('/api/conversations');
+      assert.equal(convs.data.lsCount, 1);
       assert.equal(convs.data.trajectorySummaries[cascadeId].summary, 'Mock Session');
       assert.equal(convs.data.trajectorySummaries[cascadeId].status, 'CASCADE_RUN_STATUS_RUNNING');
       assert.equal(convs.data.trajectorySummaries[cascadeId].permissionMode, 'review');
@@ -687,12 +697,23 @@ export async function runLsDirectTests() {
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
       ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_TURBO';
       ls.executorPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+      ls.executorModel = 'gemini-4-neon-high';
       const permFromExec = await apiJson(`/api/conversations/${cascadeId}/permission`);
       assert.equal(permFromExec.status, 200);
       assert.equal(permFromExec.data.permissionMode, 'auto');
       assert.equal(permFromExec.data.effectivePermissionMode, 'auto');
       assert.equal(permFromExec.data.defaultPermissionMode, 'turbo');
       assert.equal(permFromExec.data.source, 'executorMetadata.cascadeConfig');
+      assert.equal(permFromExec.data.model, 'gemini-4-neon-high');
+      assert.equal(permFromExec.data.modelSource, 'executorMetadata.cascadeConfig');
+
+      ls.executorModel = 'MODEL_PLACEHOLDER_M532';
+      ls.executorExecutionModel = 'MODEL_PLACEHOLDER_M556';
+      const permOrchExec = await apiJson(`/api/conversations/${cascadeId}/permission`);
+      assert.equal(permOrchExec.status, 200);
+      assert.equal(permOrchExec.data.model, 'orchestrator:MODEL_PLACEHOLDER_M532');
+      ls.executorModel = '';
+      ls.executorExecutionModel = '';
       ls.executorPreset = '';
       ls.globalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
       ls.userInfoPreset = 'AGENT_PERMISSION_PRESET_AUTO';
@@ -803,9 +824,24 @@ export async function runLsDirectTests() {
         ws.addEventListener('error', reject, { once: true });
       });
       ws.send(JSON.stringify({ type: 'sync', fromOffset: ls.steps.length - 1 }));
+      ws.send(
+        JSON.stringify({
+          type: 'presence',
+          clientId: 'ws-presence-client',
+          visible: true,
+          activeId: cascadeId,
+          viewingActive: true,
+          stepCount: ls.steps.length,
+        })
+      );
       const ready = await waitMsg((m) => m.type === 'ready');
       assert.equal(ready.stepCount, ls.steps.length);
       assert.equal(ready.running, false);
+      const wsPresence = hub.notifications.presenceMap.get('ws-presence-client');
+      assert.equal(wsPresence?.visible, true);
+      assert.equal(wsPresence?.activeId, cascadeId);
+      assert.equal(wsPresence?.viewingActive, true);
+      assert.equal(wsPresence?.deviceId, pairData.device.id);
       const delta = await waitMsg(
         (m) => m.type === 'steps' && m.steps.some((s) => s.status === 'CORTEX_STEP_STATUS_WAITING')
       );

@@ -416,7 +416,11 @@ export class NotificationManager {
     this._destroyed = false;
     this._pollTimer = null;
     this._polling = false;
+    this._wakeRequested = false;
     this._convStates = new Map(); // id -> { active: boolean, waitingKeys: Set<string>, stepCount: number, lastModifiedTime: string }
+    this._lastConversationsJson = '';
+    this._lastConversationsAt = 0;
+    this._lastHealthLsCount = null;
     this._sseHeartbeatTimer = setInterval(() => this._sendSseHeartbeats(), 20_000);
     this._sseHeartbeatTimer.unref?.();
   }
@@ -515,6 +519,8 @@ export class NotificationManager {
       clearTimeout(this._pollTimer);
       this._pollTimer = null;
       this._schedulePoll(300);
+    } else if (this._polling) {
+      this._wakeRequested = true;
     }
   }
 
@@ -567,6 +573,7 @@ export class NotificationManager {
       viewingActive: prev ? prev.viewingActive : false,
       updatedAt: now,
       lastPresenceAt: prev ? prev.lastPresenceAt : now,
+      synced: false,
     };
     this.sseClients.set(cid, entry);
     this.presenceMap.set(cid, {
@@ -587,6 +594,16 @@ export class NotificationManager {
         soundEnabled: Boolean(settings.soundEnabled),
       })}\n\n`
     );
+    if (this._lastConversationsJson && now - this._lastConversationsAt <= 10_000) {
+      try {
+        res.write(`event: conversations\ndata: ${this._lastConversationsJson}\n\n`);
+        entry.synced = true;
+      } catch {
+        // ignore
+      }
+    } else {
+      this.wake();
+    }
 
     const cleanup = () => {
       if (this.sseClients.get(cid) === entry) {
@@ -630,6 +647,17 @@ export class NotificationManager {
       this.markConversationRead(record.activeId, { stepCount });
     }
     return { ok: true };
+  }
+
+  _broadcastSse(eventName, payloadJson) {
+    const frame = `event: ${eventName}\ndata: ${payloadJson}\n\n`;
+    for (const [cid, entry] of [...this.sseClients.entries()]) {
+      try {
+        entry.res.write(frame);
+      } catch {
+        this.sseClients.delete(cid);
+      }
+    }
   }
 
   _sendSseHeartbeats() {
@@ -907,7 +935,12 @@ export class NotificationManager {
       if (this._destroyed) return;
       const hasActive = await this.pollOnce().catch(() => false);
       if (!this._destroyed) {
-        this._schedulePoll(hasActive ? this.activePollMs : this.idlePollMs);
+        if (this._wakeRequested) {
+          this._wakeRequested = false;
+          this._schedulePoll(300);
+        } else {
+          this._schedulePoll(hasActive ? this.activePollMs : this.idlePollMs);
+        }
       }
     }, delay);
     this._pollTimer.unref?.();
@@ -984,17 +1017,52 @@ export class NotificationManager {
     this._polling = true;
     try {
       const settings = this.settingsStore.get().notifications;
-      const needWatch =
+      const hasSseClients = this.sseClients.size > 0;
+      const needNotifyWatch = Boolean(
         settings?.enabled &&
-        (this.sseClients.size > 0 || Boolean(settings.webhook?.enabled && settings.webhook?.url));
+          (hasSseClients || Boolean(settings.webhook?.enabled && settings.webhook?.url))
+      );
 
-      if (!needWatch) {
+      if (!hasSseClients && !needNotifyWatch) {
         // Keep baseline fresh only when someone actually cares
         return false;
       }
 
-      const data = await this.lsApi.listConversations();
+      let data;
+      try {
+        data = await this.lsApi.listConversations();
+      } catch {
+        if (hasSseClients && this._lastHealthLsCount !== -1) {
+          this._lastHealthLsCount = -1;
+          this._broadcastSse('health', JSON.stringify({ lsCount: -1 }));
+        }
+        return false;
+      }
+
       const summaries = data?.trajectorySummaries || {};
+      const lsCount = typeof data?.lsCount === 'number' ? data.lsCount : null;
+      const snapshot = {
+        trajectorySummaries: summaries,
+        ...(lsCount !== null ? { lsCount } : {}),
+      };
+      const snapshotJson = JSON.stringify(snapshot);
+      const snapshotChanged = snapshotJson !== this._lastConversationsJson;
+      this._lastConversationsJson = snapshotJson;
+      this._lastConversationsAt = Date.now();
+      if (lsCount !== null) this._lastHealthLsCount = lsCount;
+      if (hasSseClients) {
+        const frame = `event: conversations\ndata: ${snapshotJson}\n\n`;
+        for (const [cid, entry] of [...this.sseClients.entries()]) {
+          if (!snapshotChanged && entry.synced) continue;
+          try {
+            entry.res.write(frame);
+            entry.synced = true;
+          } catch {
+            this.sseClients.delete(cid);
+          }
+        }
+      }
+
       const entries = Object.entries(summaries);
 
       let anyActive = false;
@@ -1006,6 +1074,10 @@ export class NotificationManager {
           anyActive = true;
           activeEntries.push([id, summary]);
         }
+      }
+
+      if (!needNotifyWatch) {
+        return anyActive;
       }
 
       // First scan establishes baseline without spamming pre-existing states

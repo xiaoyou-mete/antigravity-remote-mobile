@@ -546,6 +546,19 @@ export async function runNotificationTests() {
         querySelector: () => null,
         querySelectorAll: () => [],
         closest: () => null,
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+        insertBefore(child) {
+          this.children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          this.children = this.children.filter((c) => c !== child);
+          return child;
+        },
         focus() {},
       };
     };
@@ -566,7 +579,10 @@ export async function runNotificationTests() {
     const replacedUrls = [];
     const openedSteps = [];
     const beacons = [];
+    const fetchUrls = [];
+    const wsSent = [];
     let esInstance = null;
+    let wsInstance = null;
 
     class MockEventSource {
       constructor(url) {
@@ -622,6 +638,7 @@ export async function runNotificationTests() {
         removeItem: (k) => storage.delete(k),
       },
       fetch: async (url) => {
+        fetchUrls.push(url);
         const respond = (obj) => ({
           ok: true,
           status: 200,
@@ -630,6 +647,7 @@ export async function runNotificationTests() {
         });
         if (url === '/api/conversations') {
           return respond({
+            lsCount: 2,
             trajectorySummaries: {
               'conv-deep': { summary: 'Deep Chat', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: '2026-12-30T15:00:00Z' },
               'conv-other': { summary: 'Other Chat', status: 'CASCADE_RUN_STATUS_RUNNING', waitingForUser: true, lastModifiedTime: '2026-12-30T15:01:00Z' },
@@ -643,8 +661,10 @@ export async function runNotificationTests() {
         return respond({ ok: true, languageServers: [], clientModelConfigs: [], groups: [], workspaceInfos: [] });
       },
       WebSocket: function MockWs() {
+        this.readyState = 1;
         this.close = () => {};
-        this.send = () => {};
+        this.send = (data) => wsSent.push(JSON.parse(data));
+        wsInstance = this;
       },
       URLSearchParams,
       console,
@@ -675,10 +695,46 @@ export async function runNotificationTests() {
     };
     await flush();
 
-    // 1. Deep-link ?c=conv-deep opened automatically and cleaned URL bar
+    // 1. Deep-link ?c=conv-deep opened automatically and cleaned URL bar, without redundant /api/health or /api/notifications/read
     assert.deepEqual(replacedUrls, ['/']);
     assert.ok(openedSteps.some((u) => u.includes('/conv-deep/steps')));
     assert.ok(esInstance && esInstance.url.startsWith('/api/notifications/stream?clientId='));
+    assert.equal(fetchUrls.includes('/api/health'), false);
+    assert.equal(fetchUrls.includes('/api/notifications/read'), false);
+    assert.equal(getEl('health-pill').className, 'status-dot-wrap ok');
+
+    // 1b. SSE conversations & health push update UI directly without extra HTTP fetches
+    const convFetchesBeforeSse = fetchUrls.filter((u) => u === '/api/conversations').length;
+    esInstance.emit('conversations', {
+      lsCount: 1,
+      trajectorySummaries: {
+        'conv-deep': { summary: 'Deep Chat', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: '2026-12-30T15:00:00Z' },
+        'conv-other': { summary: 'Other Chat Updated', status: 'CASCADE_RUN_STATUS_RUNNING', waitingForUser: true, lastModifiedTime: '2026-12-30T15:02:00Z' },
+      },
+    });
+    await flush();
+    assert.equal(fetchUrls.filter((u) => u === '/api/conversations').length, convFetchesBeforeSse);
+    assert.ok(getEl('conv-list').innerHTML.includes('Other Chat Updated'));
+    esInstance.emit('health', { lsCount: -1 });
+    assert.equal(getEl('health-pill').className, 'status-dot-wrap err');
+    esInstance.emit('health', { lsCount: 1 });
+    assert.equal(getEl('health-pill').className, 'status-dot-wrap ok');
+
+    // 1c. When conversation WebSocket is open, presence is sent over WS instead of HTTP POST
+    const httpPresenceBeforeWs = fetchUrls.filter((u) => u === '/api/notifications/presence').length;
+    wsInstance.onopen();
+    assert.ok(wsSent.some((m) => m.type === 'presence' && m.activeId === 'conv-deep' && m.viewingActive === true));
+    assert.equal(fetchUrls.filter((u) => u === '/api/notifications/presence').length, httpPresenceBeforeWs);
+
+    // 1d. Finishing a turn (WS running -> idle) with SSE connected must NOT re-fetch /api/models, /permission, or /api/conversations
+    const fetchesBeforeTurnDone = fetchUrls.length;
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'status', running: true }) });
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'status', running: false }) });
+    await flush();
+    const fetchesAfterTurnDone = fetchUrls.slice(fetchesBeforeTurnDone);
+    assert.equal(fetchesAfterTurnDone.includes('/api/models'), false);
+    assert.equal(fetchesAfterTurnDone.includes('/api/conversations'), false);
+    assert.equal(fetchesAfterTurnDone.some((u) => u.includes('/permission')), false);
 
     // 2. SSE notify for currently viewed conv-deep does NOT show banner (Level 1 guard)
     esInstance.emit('notify', {
@@ -713,5 +769,80 @@ export async function runNotificationTests() {
     assert.equal(beacons.length, 1);
     assert.ok(beacons[0].url.startsWith('/api/notifications/presence'));
     assert.equal(JSON.parse(beacons[0].body).visible, false);
+  });
+
+  await test('NotificationManager SSE pushes conversations & health on change even when alerts are disabled, deduplicating unchanged snapshots', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'aglr-sse-push-'));
+    try {
+      const store = new SettingsStore(dataDir);
+      store.update({ notifications: { enabled: false } });
+
+      let shouldThrow = false;
+      let convPayload = {
+        lsCount: 1,
+        trajectorySummaries: {
+          'c-1': { summary: 'First', status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 1, lastModifiedTime: '2026-12-30T16:00:00Z' },
+        },
+      };
+
+      const mgr = new NotificationManager({
+        settingsStore: store,
+        lsApi: {
+          listConversations: async () => {
+            if (shouldThrow) throw new Error('LS unreachable');
+            return JSON.parse(JSON.stringify(convPayload));
+          },
+        },
+        router: { rpcForConversation: async () => ({ steps: [] }) },
+        getBaseUrl: () => 'http://192.168.3.42:8787',
+        watchEnabled: false,
+      });
+
+      const framesA = [];
+      const makeMockRes = (out) => ({
+        writeHead() {},
+        flushHeaders() {},
+        write: (chunk) => out.push(String(chunk)),
+        end() {},
+        on() {},
+      });
+      const mockReq = { on() {} };
+
+      mgr.attachSseClient(mockReq, makeMockRes(framesA), { deviceId: 'dev-1', clientId: 'tab-a' });
+
+      // First poll pushes conversations snapshot even though notifications.enabled === false
+      await mgr.pollOnce();
+      const convFrames1 = framesA.filter((f) => f.includes('event: conversations'));
+      assert.equal(convFrames1.length, 1);
+      assert.ok(convFrames1[0].includes('"lsCount":1'));
+      assert.equal(framesA.filter((f) => f.includes('event: notify')).length, 0);
+
+      // Second poll with identical payload does NOT re-broadcast to already-synced client
+      await mgr.pollOnce();
+      assert.equal(framesA.filter((f) => f.includes('event: conversations')).length, 1);
+
+      // Newly attached client receives cached snapshot immediately on connect
+      const framesB = [];
+      mgr.attachSseClient(mockReq, makeMockRes(framesB), { deviceId: 'dev-1', clientId: 'tab-b' });
+      assert.equal(framesB.filter((f) => f.includes('event: conversations')).length, 1);
+
+      // Changing payload broadcasts to both clients
+      convPayload.trajectorySummaries['c-1'].summary = 'Updated Title';
+      await mgr.pollOnce();
+      assert.equal(framesA.filter((f) => f.includes('event: conversations')).length, 2);
+      assert.equal(framesB.filter((f) => f.includes('event: conversations')).length, 2);
+      assert.ok(framesB.at(-1).includes('Updated Title'));
+
+      // LS failure emits health lsCount=-1 once (deduplicated on consecutive failures)
+      shouldThrow = true;
+      await mgr.pollOnce();
+      await mgr.pollOnce();
+      assert.equal(framesA.filter((f) => f.includes('event: health')).length, 1);
+      assert.ok(framesA.find((f) => f.includes('event: health')).includes('"lsCount":-1'));
+
+      mgr.destroy();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 }

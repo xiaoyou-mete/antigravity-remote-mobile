@@ -614,7 +614,7 @@
     return `<span class="model-quota ${tone === 'ok' ? '' : tone}">${pct}%</span>`;
   }
 
-  function createModelController({ state, $, esc, api, modelKey }) {
+  function createModelController({ state, $, esc, api, modelKey, onSelectModel = null }) {
     function closeModelPopover() {
       state.modelMenuOpen = false;
       state.modelMenuPath = [];
@@ -904,9 +904,33 @@
       return { model: planner, ...(executor ? { executionModel: executor } : {}) };
     }
 
+    function resolveKnownModelId(rawId) {
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!id) return '';
+      const cfgs = Array.isArray(state.models) ? state.models : [];
+      if (!cfgs.length) return id;
+      if (id.startsWith(ORCHESTRATOR_ID_PREFIX)) {
+        const inner = id.slice(ORCHESTRATOR_ID_PREFIX.length);
+        const byEnum = cfgs.find((m) => m.modelOrAlias?.model === inner);
+        if (byEnum) return id;
+        const byModelId = cfgs.find((m) => m.modelId === inner && m.modelOrAlias?.model);
+        if (byModelId) return ORCHESTRATOR_ID_PREFIX + byModelId.modelOrAlias.model;
+        return id;
+      }
+      const exact = cfgs.find((m) => m.modelOrAlias?.model === id);
+      if (exact) return id;
+      const byModelId = cfgs.find((m) => m.modelId === id && m.modelOrAlias?.model);
+      if (byModelId) return byModelId.modelOrAlias.model;
+      return '';
+    }
+
     function selectModel(modelId) {
       state.selectedModel = modelId;
-      localStorage.setItem(modelKey, modelId);
+      if (typeof onSelectModel === 'function') {
+        onSelectModel(modelId);
+      } else {
+        localStorage.setItem(modelKey, modelId);
+      }
       renderModelTrigger();
       closeModelPopover();
     }
@@ -919,12 +943,16 @@
         state.modelSorts = Array.isArray(res.clientModelSorts) ? res.clientModelSorts : [];
         state.groupedModels = res.groupedModels && typeof res.groupedModels === 'object' ? res.groupedModels : {};
         const defaultModel = res.defaultOverrideModelConfig?.modelOrAlias?.model || '';
-        const isKnownModel = (id) =>
-          id.startsWith(ORCHESTRATOR_ID_PREFIX) || cfgs.some((m) => m.modelOrAlias?.model === id);
-        if (!state.selectedModel && defaultModel) {
-          state.selectedModel = defaultModel;
-        } else if (state.selectedModel && cfgs.length && !isKnownModel(state.selectedModel)) {
-          state.selectedModel = defaultModel || cfgs[0]?.modelOrAlias?.model || '';
+        const fallbackModel = defaultModel || cfgs[0]?.modelOrAlias?.model || '';
+        state.serverDefaultModel = fallbackModel;
+        if (!state.defaultSelectedModel && fallbackModel) {
+          state.defaultSelectedModel = fallbackModel;
+        }
+        if (!state.selectedModel && fallbackModel) {
+          state.selectedModel = fallbackModel;
+        } else if (state.selectedModel && cfgs.length) {
+          const resolved = resolveKnownModelId(state.selectedModel);
+          state.selectedModel = resolved || fallbackModel;
         }
         renderModelTrigger();
         renderModelPicker();
@@ -937,6 +965,7 @@
       loadModels,
       loadQuota,
       selectModel,
+      resolveKnownModelId,
       modelPayload,
       renderModelTrigger,
       renderModelPicker,
