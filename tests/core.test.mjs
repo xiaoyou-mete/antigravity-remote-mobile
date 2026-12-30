@@ -340,7 +340,7 @@ function run(argv) {
             version: '0.1.1',
             description: MANIFEST_TRANSLATIONS.en.plugin.description,
             homepage: 'https://github.com/xiaoyou-mete/antigravity-remote-mobile',
-            logo: 'assets/logo.svg',
+            logo: 'assets/logo.png',
             suggestedPrompts: MANIFEST_TRANSLATIONS.en.plugin.suggestedPrompts,
           },
           null,
@@ -387,7 +387,7 @@ function run(argv) {
         assert.deepEqual(zhPlugin.suggestedPrompts, MANIFEST_TRANSLATIONS['zh-CN'].plugin.suggestedPrompts);
         assert.equal(zhPlugin.name, 'lan-remote');
         assert.equal(zhPlugin.version, '0.1.1');
-        assert.equal(zhPlugin.logo, 'assets/logo.svg');
+        assert.equal(zhPlugin.logo, 'assets/logo.png');
 
         const zhSidecar = JSON.parse(
           readFileSync(join(installedDir, 'sidecars', 'remote_hub', 'sidecar.json'), 'utf-8')
