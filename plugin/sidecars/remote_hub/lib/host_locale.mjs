@@ -22,15 +22,20 @@ function storagePathCandidates() {
   return APP_DIR_NAMES.map((name) => join(base, name, 'app_storage.json'));
 }
 
+const IGNORED_LOCALE_VALUES = new Set(['', 'auto', 'system', 'default']);
+
 export function normalizeHostLocale(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return 'en';
+  if (IGNORED_LOCALE_VALUES.has(s)) return '';
   if (s === 'zh' || s.startsWith('zh-') || s.startsWith('zh_')) return 'zh-CN';
+  if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return 'en';
+  if (/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/.test(s)) return 'en';
   return '';
 }
 
-export function readHostUiLocale() {
-  for (const file of storagePathCandidates()) {
+export function readHostUiLocale({ storagePaths = null } = {}) {
+  const candidates = Array.isArray(storagePaths) ? storagePaths : storagePathCandidates();
+  for (const file of candidates) {
     try {
       const data = JSON.parse(readFileSync(file, 'utf-8'));
       const locale = normalizeHostLocale(data?.['agy.locale']);

@@ -20,6 +20,7 @@ import { createLsApi } from './lib/ls/api.mjs';
 import { LSDiscovery, seedInstanceFromEnv } from './lib/ls/discovery.mjs';
 import { ConversationRouter, defaultAffinityFile } from './lib/ls/routing.mjs';
 import { RPCClient } from './lib/ls/rpc.mjs';
+import { syncPluginManifestLocale } from './lib/manifest_i18n.mjs';
 import { readImageFile, resolveAppDataDir } from './lib/media.mjs';
 import { discoverLanInterfaces, isPrivateIp, normalizeIp, SettingsStore } from './lib/network.mjs';
 import { startPanelHost } from './lib/panel_host.mjs';
@@ -69,9 +70,32 @@ export function createRemoteHub({
   portOverride = null,
   lsOptions = {},
   updaterOptions = {},
+  manifestLocaleOptions = {},
+  syncManifestLocale = true,
 } = {}) {
+  let lastSyncedManifestLocale = '';
+
+  function syncManifestIfNeeded(hostLocaleOverride = null, { force = false } = {}) {
+    if (!syncManifestLocale) return null;
+    const hostLocale =
+      hostLocaleOverride !== null ? hostLocaleOverride : readHostUiLocale(manifestLocaleOptions);
+    if (!hostLocale) return null;
+    if (!force && hostLocale === lastSyncedManifestLocale) return null;
+    const result = syncPluginManifestLocale(pluginDir, {
+      ...manifestLocaleOptions,
+      locale: hostLocale,
+    });
+    if (result.ok) {
+      lastSyncedManifestLocale = hostLocale;
+    }
+    return result;
+  }
+
+  // Sync installed plugin.json & sidecar.json with Antigravity UI language on startup.
+  syncManifestIfNeeded(null, { force: true });
+
   const version = readPluginManifest(pluginDir).version;
-  const updater = new PluginUpdater({ pluginDir, ...updaterOptions });
+  const updater = new PluginUpdater({ pluginDir, manifestLocaleOptions, ...updaterOptions });
   const settingsStore = new SettingsStore(dataDir);
   if (portOverride !== null) {
     settingsStore.data.port = portOverride;
@@ -290,9 +314,12 @@ export function createRemoteHub({
       refreshLsStatus(false).catch(() => {});
     }
 
+    const hostLocale = readHostUiLocale(manifestLocaleOptions);
+    syncManifestIfNeeded(hostLocale);
+
     return {
       version,
-      hostLocale: readHostUiLocale(),
+      hostLocale,
       settings,
       lan: {
         running: lanState.running,
@@ -321,6 +348,7 @@ export function createRemoteHub({
   }
 
   const keepaliveTimer = setInterval(() => {
+    syncManifestIfNeeded();
     const now = Date.now();
     for (const client of [...wsClients]) {
       if (client.closed) {
@@ -563,6 +591,7 @@ export function createRemoteHub({
       await updater.applyUpdate();
       return getPanelState();
     },
+    syncManifestLocale: () => syncManifestIfNeeded(null, { force: true }),
     destroy,
     rotatePairing: () => {
       auth.rotatePairingCode();

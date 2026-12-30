@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
+import { syncPluginManifestLocale } from './manifest_i18n.mjs';
+
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_REPO = 'xiaoyou-mete/antigravity-remote-mobile';
@@ -358,8 +360,10 @@ export class PluginUpdater {
     restartDelayMs = 600,
     allowOverwriteGit = false,
     allowUnsafeUrls = false,
+    manifestLocaleOptions = {},
   }) {
     this.pluginDir = resolve(pluginDir);
+    this.manifestLocaleOptions = manifestLocaleOptions;
     this.manifest = readPluginManifest(this.pluginDir);
     this.repo =
       extractRepoSlug(repo) ||
@@ -651,6 +655,13 @@ export class PluginUpdater {
           }
           throw new Error(`写入更新文件失败，已回滚：${syncErr?.message || syncErr}`);
         }
+
+        // Re-apply localized manifest display strings so the freshly updated
+        // plugin.json / sidecar.json stay aligned with Antigravity's UI language.
+        syncPluginManifestLocale(this.pluginDir, {
+          ...this.manifestLocaleOptions,
+          allowOverwriteGit: this.allowOverwriteGit,
+        });
 
         this.state = {
           ...this.state,

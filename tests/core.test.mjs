@@ -5,16 +5,22 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AuthManager, parseCookies, parseDeviceLabel } from '../plugin/sidecars/remote_hub/lib/auth.mjs';
+import { normalizeHostLocale, readHostUiLocale } from '../plugin/sidecars/remote_hub/lib/host_locale.mjs';
 import {
   parseCommandCandidate,
   parsePsCandidates,
   seedInstanceFromEnv,
 } from '../plugin/sidecars/remote_hub/lib/ls/discovery.mjs';
+import {
+  isGitPluginCheckout,
+  MANIFEST_TRANSLATIONS,
+  syncPluginManifestLocale,
+} from '../plugin/sidecars/remote_hub/lib/manifest_i18n.mjs';
 import { readImageFile } from '../plugin/sidecars/remote_hub/lib/media.mjs';
 import {
   discoverLanInterfaces,
@@ -23,6 +29,7 @@ import {
   SettingsStore,
 } from '../plugin/sidecars/remote_hub/lib/network.mjs';
 import { encodeQR, qrToSvg } from '../plugin/sidecars/remote_hub/lib/qrcode.mjs';
+import { createRemoteHub } from '../plugin/sidecars/remote_hub/main.mjs';
 import { test } from './helpers.mjs';
 
 function writeQrBmp(filePath, qr, scale = 8, margin = 4) {
@@ -304,6 +311,131 @@ function run(argv) {
       assert.equal(parsePsCandidates('  11 /x/language_server_macos --server_port 1 --csrf_token a\n  12 /bin/zsh\n').length, 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await test('Host locale detection & plugin manifest i18n sync on startup and language switch', async () => {
+    assert.equal(normalizeHostLocale('zh-CN'), 'zh-CN');
+    assert.equal(normalizeHostLocale('zh_TW'), 'zh-CN');
+    assert.equal(normalizeHostLocale('en-US'), 'en');
+    assert.equal(normalizeHostLocale('ja-JP'), 'en');
+    assert.equal(normalizeHostLocale('auto'), '');
+    assert.equal(normalizeHostLocale(''), '');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'aglr-i18n-'));
+    try {
+      const storageFile = join(tmp, 'app_storage.json');
+      writeFileSync(storageFile, JSON.stringify({ 'agy.locale': 'zh-CN' }));
+      assert.equal(readHostUiLocale({ storagePaths: [join(tmp, 'missing.json'), storageFile] }), 'zh-CN');
+
+      // Installed plugin fixture (non-git)
+      const installedDir = join(tmp, 'installed', 'lan-remote');
+      mkdirSync(join(installedDir, 'sidecars', 'remote_hub'), { recursive: true });
+      writeFileSync(
+        join(installedDir, 'plugin.json'),
+        JSON.stringify(
+          {
+            name: 'lan-remote',
+            displayName: 'LAN Remote',
+            version: '0.1.1',
+            description: MANIFEST_TRANSLATIONS.en.plugin.description,
+            homepage: 'https://github.com/xiaoyou-mete/antigravity-remote-mobile',
+            logo: 'assets/logo.svg',
+            suggestedPrompts: MANIFEST_TRANSLATIONS.en.plugin.suggestedPrompts,
+          },
+          null,
+          2
+        )
+      );
+      writeFileSync(
+        join(installedDir, 'sidecars', 'remote_hub', 'sidecar.json'),
+        JSON.stringify(
+          {
+            command: 'node',
+            args: ['main.mjs'],
+            restart_policy: 'always',
+            display_name: 'LAN Remote',
+            description: MANIFEST_TRANSLATIONS.en.sidecar.description,
+            has_web_ui: true,
+            ui_config: {
+              display_name: 'LAN Remote',
+              views: [
+                {
+                  path: '/',
+                  entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
+                  title: 'LAN Remote',
+                },
+              ],
+            },
+          },
+          null,
+          2
+        )
+      );
+
+      // Starting hub automatically syncs plugin.json & sidecar.json to zh-CN
+      const hub = createRemoteHub({
+        dataDir: join(installedDir, '.data'),
+        pluginDir: installedDir,
+        portOverride: 0,
+        manifestLocaleOptions: { storagePaths: [storageFile] },
+      });
+      try {
+        const zhPlugin = JSON.parse(readFileSync(join(installedDir, 'plugin.json'), 'utf-8'));
+        assert.equal(zhPlugin.displayName, MANIFEST_TRANSLATIONS['zh-CN'].plugin.displayName);
+        assert.equal(zhPlugin.description, MANIFEST_TRANSLATIONS['zh-CN'].plugin.description);
+        assert.deepEqual(zhPlugin.suggestedPrompts, MANIFEST_TRANSLATIONS['zh-CN'].plugin.suggestedPrompts);
+        assert.equal(zhPlugin.name, 'lan-remote');
+        assert.equal(zhPlugin.version, '0.1.1');
+        assert.equal(zhPlugin.logo, 'assets/logo.svg');
+
+        const zhSidecar = JSON.parse(
+          readFileSync(join(installedDir, 'sidecars', 'remote_hub', 'sidecar.json'), 'utf-8')
+        );
+        assert.equal(zhSidecar.display_name, MANIFEST_TRANSLATIONS['zh-CN'].sidecar.display_name);
+        assert.equal(zhSidecar.description, MANIFEST_TRANSLATIONS['zh-CN'].sidecar.description);
+        assert.equal(zhSidecar.ui_config.display_name, MANIFEST_TRANSLATIONS['zh-CN'].sidecar.display_name);
+        assert.equal(zhSidecar.ui_config.views[0].title, MANIFEST_TRANSLATIONS['zh-CN'].sidecar.viewTitle);
+        assert.equal(zhSidecar.command, 'node');
+
+        // Re-running with same locale is idempotent (no writes)
+        const noop = syncPluginManifestLocale(installedDir, { storagePaths: [storageFile] });
+        assert.equal(noop.ok, true);
+        assert.equal(noop.changed, false);
+
+        // Switching Antigravity language to English updates manifests on next getPanelState()
+        writeFileSync(storageFile, JSON.stringify({ 'agy.locale': 'en-US' }));
+        const st = hub.getPanelState();
+        assert.equal(st.hostLocale, 'en');
+        const enPlugin = JSON.parse(readFileSync(join(installedDir, 'plugin.json'), 'utf-8'));
+        assert.equal(enPlugin.displayName, 'LAN Remote');
+        assert.deepEqual(enPlugin.suggestedPrompts, MANIFEST_TRANSLATIONS.en.plugin.suggestedPrompts);
+        const enSidecar = JSON.parse(
+          readFileSync(join(installedDir, 'sidecars', 'remote_hub', 'sidecar.json'), 'utf-8')
+        );
+        assert.equal(enSidecar.display_name, 'LAN Remote');
+        assert.equal(enSidecar.ui_config.views[0].title, 'LAN Remote');
+      } finally {
+        await hub.destroy();
+      }
+
+      // Git checkout protection: never overwrite source repo manifests
+      const gitRepoPlugin = join(tmp, 'repo', 'plugin');
+      mkdirSync(join(tmp, 'repo', '.git'), { recursive: true });
+      mkdirSync(join(gitRepoPlugin, 'sidecars', 'remote_hub'), { recursive: true });
+      writeFileSync(
+        join(gitRepoPlugin, 'plugin.json'),
+        JSON.stringify({ name: 'lan-remote', displayName: 'LAN Remote' }, null, 2)
+      );
+      assert.equal(isGitPluginCheckout(gitRepoPlugin), true);
+      writeFileSync(storageFile, JSON.stringify({ 'agy.locale': 'zh-CN' }));
+      const gitRes = syncPluginManifestLocale(gitRepoPlugin, { storagePaths: [storageFile] });
+      assert.equal(gitRes.ok, true);
+      assert.equal(gitRes.skipped, 'git_checkout');
+      assert.equal(gitRes.changed, false);
+      assert.equal(JSON.parse(readFileSync(join(gitRepoPlugin, 'plugin.json'), 'utf-8')).displayName, 'LAN Remote');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 }
