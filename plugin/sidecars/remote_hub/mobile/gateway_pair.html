@@ -204,6 +204,7 @@
   <script>
     (() => {
       const STORAGE_KEY = 'aglr_lang';
+      const MANUAL_KEY = 'aglr_lang_manual';
       const SESSION_STORAGE_KEY = 'aglr_session_token';
       const EN = {
         '切换语言': 'Switch language',
@@ -226,20 +227,28 @@
       };
       const normalize = (v) => {
         const s = String(v || '').trim().toLowerCase();
-        if (s === 'en' || s.startsWith('en-')) return 'en';
-        if (s === 'zh' || s.startsWith('zh-')) return 'zh';
+        if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return 'en';
+        if (s === 'zh' || s.startsWith('zh-') || s.startsWith('zh_')) return 'zh-CN';
         return '';
       };
+      const hostLocale = normalize(
+        (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.hostLocale) ||
+          (document.documentElement && document.documentElement.getAttribute('data-host-locale')) ||
+          ''
+      );
       let lang = (() => {
         try {
-          const saved = normalize(localStorage.getItem(STORAGE_KEY));
-          if (saved) return saved;
+          if (localStorage.getItem(MANUAL_KEY) === '1') {
+            const saved = normalize(localStorage.getItem(STORAGE_KEY));
+            if (saved) return saved;
+          }
         } catch {}
+        if (hostLocale) return hostLocale;
         try {
           const nav = (typeof navigator !== 'undefined' && navigator && navigator.language) || '';
-          if (nav) return normalize(nav) || 'zh';
+          if (nav) return normalize(nav) || 'zh-CN';
         } catch {}
-        return 'zh';
+        return 'zh-CN';
       })();
       function t(key) {
         return lang === 'en' && Object.prototype.hasOwnProperty.call(EN, key) ? EN[key] : key;
@@ -438,10 +447,18 @@
       });
 
       document.getElementById('btn-lang').addEventListener('click', () => {
-        lang = lang === 'en' ? 'zh' : 'en';
-        try {
-          localStorage.setItem(STORAGE_KEY, lang);
-        } catch {}
+        lang = lang === 'en' ? 'zh-CN' : 'en';
+        if (hostLocale && lang === hostLocale) {
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem(MANUAL_KEY);
+          } catch {}
+        } else {
+          try {
+            localStorage.setItem(STORAGE_KEY, lang);
+            localStorage.setItem(MANUAL_KEY, '1');
+          } catch {}
+        }
         applyI18n();
       });
       applyI18n();

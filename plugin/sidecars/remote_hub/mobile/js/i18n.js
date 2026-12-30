@@ -3,12 +3,16 @@
  *
  * Chinese source strings act as translation keys (so the default zh-CN locale
  * renders the original copy unchanged), while the English dictionary maps them
- * to English translations. Language choice persists in localStorage and falls
- * back to browser language detection, then zh-CN.
+ * to English translations. By default, language follows the desktop host UI
+ * locale (`data-host-locale` injected into HTML on page load/refresh), falling
+ * back to browser language detection and then zh-CN. Manual toggles persist in
+ * localStorage (`aglr_lang` + `aglr_lang_manual=1`) and toggling back to the
+ * desktop locale resumes following the desktop setting.
  */
 (() => {
   const AGLR = (window.AGLR = window.AGLR || {});
   const STORAGE_KEY = 'aglr_lang';
+  const MANUAL_KEY = 'aglr_lang_manual';
   const LANG_ZH = 'zh-CN';
   const LANG_EN = 'en';
 
@@ -271,18 +275,48 @@
 
   function normalizeLang(lang) {
     const s = String(lang || '').trim().toLowerCase();
-    if (s === 'en' || s.startsWith('en-')) return LANG_EN;
-    if (s === 'zh' || s.startsWith('zh-')) return LANG_ZH;
+    if (s === 'en' || s.startsWith('en-') || s.startsWith('en_')) return LANG_EN;
+    if (s === 'zh' || s.startsWith('zh-') || s.startsWith('zh_')) return LANG_ZH;
     return '';
   }
 
-  function detectLang() {
+  function readInjectedHostLocale() {
     try {
-      const saved = normalizeLang(localStorage.getItem(STORAGE_KEY));
-      if (saved) return saved;
+      const root = typeof document !== 'undefined' && document ? document.documentElement : null;
+      const raw =
+        (root && root.dataset && root.dataset.hostLocale) ||
+        (root && typeof root.getAttribute === 'function' && root.getAttribute('data-host-locale')) ||
+        '';
+      return normalizeLang(raw);
+    } catch {
+      return '';
+    }
+  }
+
+  function readManualLang() {
+    try {
+      if (localStorage.getItem(MANUAL_KEY) !== '1') return '';
+      return normalizeLang(localStorage.getItem(STORAGE_KEY));
+    } catch {
+      return '';
+    }
+  }
+
+  function clearManualStorage() {
+    try {
+      if (typeof localStorage.removeItem === 'function') {
+        localStorage.removeItem(MANUAL_KEY);
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(MANUAL_KEY, '');
+        localStorage.setItem(STORAGE_KEY, '');
+      }
     } catch {
       // ignore storage failures
     }
+  }
+
+  function detectBrowserLang() {
     try {
       const nav =
         (typeof navigator !== 'undefined' && navigator && navigator.language) ||
@@ -295,7 +329,26 @@
     return LANG_ZH;
   }
 
-  let current = detectLang();
+  let hostLocale = readInjectedHostLocale();
+  let manualPinned = false;
+
+  function detectLang(hostLocaleOverride = '') {
+    const manual = readManualLang();
+    if (manual) return manual;
+    const host = normalizeLang(hostLocaleOverride) || hostLocale || readInjectedHostLocale();
+    if (host) return host;
+    return detectBrowserLang();
+  }
+
+  let current = (() => {
+    const manual = readManualLang();
+    if (manual) {
+      manualPinned = true;
+      return manual;
+    }
+    if (hostLocale) return hostLocale;
+    return detectBrowserLang();
+  })();
 
   function translate(lang, key, vars) {
     const src = String(key ?? '');
@@ -356,14 +409,23 @@
     });
   }
 
-  function setLang(lang) {
+  function setLang(lang, { manual = true, followHostIfMatch = false } = {}) {
     const next = normalizeLang(lang) || LANG_ZH;
     const changed = next !== current;
     current = next;
-    try {
-      localStorage.setItem(STORAGE_KEY, current);
-    } catch {
-      // ignore storage failures
+    if (manual) {
+      if (followHostIfMatch && hostLocale && current === hostLocale) {
+        manualPinned = false;
+        clearManualStorage();
+      } else {
+        manualPinned = true;
+        try {
+          localStorage.setItem(STORAGE_KEY, current);
+          localStorage.setItem(MANUAL_KEY, '1');
+        } catch {
+          // ignore storage failures
+        }
+      }
     }
     applyStaticDom();
     if (changed) {
@@ -379,17 +441,27 @@
   }
 
   function toggleLang() {
-    return setLang(current === LANG_EN ? LANG_ZH : LANG_EN);
+    return setLang(current === LANG_EN ? LANG_ZH : LANG_EN, {
+      manual: true,
+      followHostIfMatch: true,
+    });
   }
 
   AGLR.i18n = {
     STORAGE_KEY,
+    MANUAL_KEY,
     SUPPORTED: [LANG_ZH, LANG_EN],
     get lang() {
       return current;
     },
     get isEnglish() {
       return current === LANG_EN;
+    },
+    get hostLocale() {
+      return hostLocale;
+    },
+    get isManual() {
+      return manualPinned;
     },
     t,
     translate,

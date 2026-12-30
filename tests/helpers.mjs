@@ -35,31 +35,57 @@ const FRONTEND_SCRIPTS = [
   '../plugin/sidecars/remote_hub/mobile/app.js',
 ];
 
-export function loadFrontendInVm() {
+export function loadFrontendInVm({
+  hostLocale = '',
+  navigatorLanguage = '',
+  initialStorage = {},
+  fetchImpl = null,
+} = {}) {
+  const store = new Map(Object.entries(initialStorage));
   const noopEl = () => ({
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {},
     querySelector: () => null,
     setAttribute() {},
+    getAttribute: () => '',
     dataset: {},
     style: {},
     value: '',
   });
+  const docEl = {
+    lang: 'zh-CN',
+    dataset: hostLocale ? { hostLocale } : {},
+    getAttribute: (name) => (name === 'data-host-locale' ? hostLocale : ''),
+  };
+  const navObj = navigatorLanguage ? { language: navigatorLanguage } : undefined;
   const sandbox = {
     window: {
       matchMedia: () => ({ matches: false }),
       addEventListener() {},
+      ...(navObj ? { navigator: navObj } : {}),
     },
+    ...(navObj ? { navigator: navObj } : {}),
     document: {
-      documentElement: { dataset: {} },
+      documentElement: docEl,
       visibilityState: 'hidden',
       getElementById: () => noopEl(),
       querySelector: () => noopEl(),
       querySelectorAll: () => [],
       addEventListener() {},
     },
-    localStorage: { getItem: () => '', setItem() {} },
-    fetch: () => Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('') }),
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : ''),
+      setItem: (k, v) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      },
+      _store: store,
+    },
+    fetch:
+      fetchImpl ||
+      (() => Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('') })),
     setInterval: () => 0,
     clearInterval() {},
     setTimeout: () => 0,

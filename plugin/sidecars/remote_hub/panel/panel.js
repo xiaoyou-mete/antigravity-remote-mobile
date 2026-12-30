@@ -601,12 +601,23 @@
   // ---- UI Event Handlers ----
   $('btn-lang').addEventListener('click', () => {
     lang = lang === 'en' ? 'zh' : 'en';
-    langPinned = true;
-    try {
-      localStorage.setItem(LANG_KEY, lang);
-      localStorage.setItem(LANG_MANUAL_KEY, '1');
-    } catch {
-      // ignore
+    const hostLang = normalizeLang(latestState?.hostLocale);
+    if (hostLang && lang === hostLang) {
+      langPinned = false;
+      try {
+        localStorage.removeItem(LANG_KEY);
+        localStorage.removeItem(LANG_MANUAL_KEY);
+      } catch {
+        // ignore
+      }
+    } else {
+      langPinned = true;
+      try {
+        localStorage.setItem(LANG_KEY, lang);
+        localStorage.setItem(LANG_MANUAL_KEY, '1');
+      } catch {
+        // ignore
+      }
     }
     applyI18n();
     if (latestState) render(latestState);

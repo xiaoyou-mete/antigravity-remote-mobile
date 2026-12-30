@@ -161,12 +161,17 @@ export async function runLsDirectTests() {
     await new Promise((r) => mockLanguageServer.listen(0, '127.0.0.1', r));
     const lsPort = mockLanguageServer.address().port;
 
+    const storageFile = join(dataDir, 'app_storage.json');
+    writeFileSync(storageFile, JSON.stringify({ 'agy.locale': 'en-US' }));
+
     const hub = createRemoteHub({
       dataDir,
       appDataDir: appData,
       lsAddress: `127.0.0.1:${lsPort}`,
       csrfToken: 'ls-csrf',
       lsOptions: { daemonDirs: [], processScan: false },
+      manifestLocaleOptions: { storagePaths: [storageFile] },
+      syncManifestLocale: false,
       listenHost: '127.0.0.1',
       portOverride: 0,
     });
@@ -193,7 +198,9 @@ export async function runLsDirectTests() {
 
       const unauthPage = await fetch(`${base}/`, { headers: { Accept: 'text/html' } });
       assert.equal(unauthPage.status, 200);
-      assert.ok((await unauthPage.text()).includes('/__aglr/auth/exchange'));
+      const unauthHtml = await unauthPage.text();
+      assert.ok(unauthHtml.includes('/__aglr/auth/exchange'));
+      assert.ok(unauthHtml.includes('<html lang="en" data-host-locale="en">'));
       const unauthApi = await fetch(`${base}/api/conversations`);
       assert.equal(unauthApi.status, 401);
       assert.equal(calls.length, hitsAfterProbe);
@@ -221,8 +228,14 @@ export async function runLsDirectTests() {
       const appHtmlRes = await fetch(`${base}/`, { headers: { Cookie: cookie } });
       assert.equal(appHtmlRes.status, 200);
       const appHtml = await appHtmlRes.text();
+      assert.ok(appHtml.includes('<html lang="en" data-host-locale="en">'));
       assert.ok(appHtml.includes('/app.js'));
       assert.ok(appHtml.includes('Antigravity LAN · 实时远控'));
+
+      // Switching desktop host locale updates injected data-host-locale on page refresh
+      writeFileSync(storageFile, JSON.stringify({ 'agy.locale': 'zh-CN' }));
+      const appHtmlZh = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text();
+      assert.ok(appHtmlZh.includes('<html lang="zh-CN" data-host-locale="zh-CN">'));
       assert.ok(appHtml.includes('id="btn-model-picker"'));
       assert.ok(appHtml.includes('id="btn-effort-picker"'));
       assert.ok(appHtml.includes('id="model-popover"'));

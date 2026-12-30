@@ -377,8 +377,51 @@ export async function runUiModelsTests() {
 
     const appHtml = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/app.html', import.meta.url), 'utf-8');
     assert.ok(appHtml.includes('/js/i18n.js'));
-    assert.ok(appHtml.includes('data-lang-toggle="1"'));
+    assert.equal((appHtml.match(/data-lang-toggle="1"/g) || []).length, 1);
+    assert.ok(appHtml.includes('id="btn-theme"'));
+    assert.ok(!appHtml.includes('id="btn-chat-theme"'));
     assert.ok(appHtml.includes('data-i18n="新建会话"'));
     assert.ok(appHtml.includes('data-i18n-placeholder="搜索会话或项目…"'));
+  });
+
+  await test('mobile i18n defaults to injected desktop hostLocale on load and honors manual override', () => {
+    // 1. Desktop is English while phone browser is Chinese (with legacy unpinned aglr_lang=zh-CN) -> follows desktop en
+    const sbEn = loadFrontendInVm({
+      hostLocale: 'en',
+      navigatorLanguage: 'zh-CN',
+      initialStorage: { aglr_lang: 'zh-CN' },
+    });
+    assert.equal(sbEn.window.AGLR.i18n.lang, 'en');
+    assert.equal(sbEn.window.AGLR.i18n.hostLocale, 'en');
+    assert.equal(sbEn.window.AGLR.i18n.isManual, false);
+    assert.equal(sbEn.document.documentElement.lang, 'en');
+
+    // Manual toggle pins to zh-CN
+    assert.equal(sbEn.window.AGLR.i18n.toggleLang(), 'zh-CN');
+    assert.equal(sbEn.window.AGLR.i18n.isManual, true);
+    assert.equal(sbEn.localStorage.getItem('aglr_lang_manual'), '1');
+    assert.equal(sbEn.localStorage.getItem('aglr_lang'), 'zh-CN');
+
+    // Toggling back to match desktop hostLocale (en) unpins so next page load follows desktop again
+    assert.equal(sbEn.window.AGLR.i18n.toggleLang(), 'en');
+    assert.equal(sbEn.window.AGLR.i18n.isManual, false);
+    assert.equal(sbEn.localStorage.getItem('aglr_lang_manual'), '');
+
+    // 2. Manual pin persists across page reload even when desktop hostLocale differs
+    const sbPinned = loadFrontendInVm({
+      hostLocale: 'en',
+      navigatorLanguage: 'en-US',
+      initialStorage: { aglr_lang: 'zh-CN', aglr_lang_manual: '1' },
+    });
+    assert.equal(sbPinned.window.AGLR.i18n.lang, 'zh-CN');
+    assert.equal(sbPinned.window.AGLR.i18n.isManual, true);
+
+    // 3. When hostLocale is unset, falls back to navigator.language
+    const sbFallback = loadFrontendInVm({
+      hostLocale: '',
+      navigatorLanguage: 'en-US',
+    });
+    assert.equal(sbFallback.window.AGLR.i18n.lang, 'en');
+    assert.equal(sbFallback.window.AGLR.i18n.isManual, false);
   });
 }

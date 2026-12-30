@@ -52,6 +52,16 @@ function resolveStaticAsset(pathname) {
   return [`mobile/${dir}/${base}.${ext}`, mime];
 }
 
+function injectHostLocaleHtml(html, hostLocale) {
+  if (!hostLocale) return html;
+  return html.replace(/<html\b([^>]*)>/i, (_match, attrs) => {
+    const cleanAttrs = String(attrs || '')
+      .replace(/\s+lang=(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '')
+      .replace(/\s+data-host-locale=(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '');
+    return `<html lang="${hostLocale}" data-host-locale="${hostLocale}"${cleanAttrs}>`;
+  });
+}
+
 function resolveDataDir() {
   return (
     process.env.LAN_REMOTE_DATA_DIR ||
@@ -75,10 +85,13 @@ export function createRemoteHub({
 } = {}) {
   let lastSyncedManifestLocale = '';
 
+  function currentHostLocale() {
+    return readHostUiLocale(manifestLocaleOptions);
+  }
+
   function syncManifestIfNeeded(hostLocaleOverride = null, { force = false } = {}) {
     if (!syncManifestLocale) return null;
-    const hostLocale =
-      hostLocaleOverride !== null ? hostLocaleOverride : readHostUiLocale(manifestLocaleOptions);
+    const hostLocale = hostLocaleOverride !== null ? hostLocaleOverride : currentHostLocale();
     if (!hostLocale) return null;
     if (!force && hostLocale === lastSyncedManifestLocale) return null;
     const result = syncPluginManifestLocale(pluginDir, {
@@ -314,7 +327,7 @@ export function createRemoteHub({
       refreshLsStatus(false).catch(() => {});
     }
 
-    const hostLocale = readHostUiLocale(manifestLocaleOptions);
+    const hostLocale = currentHostLocale();
     syncManifestIfNeeded(hostLocale);
 
     return {
@@ -366,7 +379,8 @@ export function createRemoteHub({
 
   function sendGatewayPairPage(res) {
     try {
-      const html = readFileSync(join(__dirname, 'mobile', 'gateway_pair.html'));
+      const rawHtml = readFileSync(join(__dirname, 'mobile', 'gateway_pair.html'), 'utf-8');
+      const html = injectHostLocaleHtml(rawHtml, currentHostLocale());
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -454,7 +468,8 @@ export function createRemoteHub({
     }
 
     try {
-      const html = readFileSync(join(__dirname, 'mobile', 'app.html'));
+      const rawHtml = readFileSync(join(__dirname, 'mobile', 'app.html'), 'utf-8');
+      const html = injectHostLocaleHtml(rawHtml, currentHostLocale());
       const extraHeaders = { 'Cache-Control': 'no-store' };
       if (authResult.refreshedSession) {
         extraHeaders['Set-Cookie'] = authResult.refreshedSession.cookieHeader;

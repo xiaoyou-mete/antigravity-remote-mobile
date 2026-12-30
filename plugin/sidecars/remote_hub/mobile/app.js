@@ -1109,7 +1109,6 @@
     applyTheme(next);
   };
   $('btn-theme')?.addEventListener('click', toggleTheme);
-  $('btn-chat-theme')?.addEventListener('click', toggleTheme);
 
   if (typeof document.querySelectorAll === 'function') {
     for (const btn of Array.from(document.querySelectorAll('[data-lang-toggle]'))) {
