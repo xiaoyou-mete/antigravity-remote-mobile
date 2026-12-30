@@ -248,8 +248,6 @@ export async function runUiModelsTests() {
       'model-trigger-icon',
       'model-trigger-label',
       'btn-model-picker',
-      'btn-effort-picker',
-      'effort-trigger-label',
       'model-popover',
       'model-popover-body',
     ]) {
@@ -285,23 +283,25 @@ export async function runUiModelsTests() {
       modelKey: 'test_model',
     });
 
-    // Trigger shows Claude logo when Claude model is selected
+    // Trigger shows Claude logo and unified model+effort label when Claude model is selected
     ctrl.renderModelTrigger();
     assert.equal(elems['model-trigger-icon'].dataset.brand, 'claude');
     assert.ok(elems['model-trigger-icon'].innerHTML.includes('#D97757'));
-    assert.equal(elems['model-trigger-label'].textContent, 'Claude Sonnet 4.5');
+    assert.equal(elems['model-trigger-label'].textContent, 'Claude Sonnet 4.5 (Thinking)');
 
-    // Trigger switches to Gemini logo for Gemini / Orchestrator models
+    // Trigger switches to Gemini logo and unified label for Gemini / Orchestrator models
     state.selectedModel = 'neon-high';
     ctrl.renderModelTrigger();
     assert.equal(elems['model-trigger-icon'].dataset.brand, 'gemini');
     assert.ok(elems['model-trigger-icon'].innerHTML.includes('linearGradient'));
+    assert.equal(elems['model-trigger-label'].textContent, 'Gemini Neon (High)');
 
     // Trigger falls back to neutral icon for non-Gemini/Claude models
     state.selectedModel = 'gpt-oss';
     ctrl.renderModelTrigger();
     assert.equal(elems['model-trigger-icon'].dataset.brand, '');
     assert.ok(elems['model-trigger-icon'].classes.has('is-neutral'));
+    assert.equal(elems['model-trigger-label'].textContent, 'GPT-OSS 120B (Medium)');
 
     // Root model picker shows Gemini & Claude logos, unique gradient IDs, aligned spacer for GPT, and View Usage entry
     ctrl.renderModelPicker();

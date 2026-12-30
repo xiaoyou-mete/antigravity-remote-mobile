@@ -1201,4 +1201,265 @@ export async function runUiStreamTests() {
     assert.equal(backBadge.classList.contains('hidden'), true);
     assert.deepEqual(JSON.parse(storage.get('aglr_conv_unread') || '[]'), []);
   });
+
+  await test('Composer 3-mode permission selector & Desktop-parity stop button in send slot', async () => {
+    const htmlSrc = readFileSync(new URL('../plugin/sidecars/remote_hub/mobile/app.html', import.meta.url), 'utf-8');
+    assert.equal(htmlSrc.includes('id="btn-stop"'), false, 'Top header must not render #btn-stop');
+    assert.ok(htmlSrc.includes('id="btn-composer-stop"'));
+    assert.ok(htmlSrc.includes('id="btn-permission-picker"'));
+    assert.ok(htmlSrc.includes('id="permission-popover"'));
+    assert.ok(htmlSrc.includes('class="composer-meta-bar"'));
+    assert.ok(
+      htmlSrc.indexOf('class="composer-meta-bar"') < htmlSrc.indexOf('class="composer-halo"'),
+      'Model and permission controls must sit above the composer card'
+    );
+
+    const makeEl = (id = '', initialClasses = []) => {
+      const classes = new Set(initialClasses);
+      const listeners = new Map();
+      const attrs = new Map();
+      return {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        scrollHeight: 40,
+        scrollTop: 0,
+        clientHeight: 400,
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !classes.has(c) : Boolean(force);
+            if (on) classes.add(c);
+            else classes.delete(c);
+            return on;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        dispatch: (ev, eventObj = {}) => {
+          for (const fn of listeners.get(ev) || []) fn(eventObj);
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) || '',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus() {},
+      };
+    };
+
+    const storage = new Map();
+    const elements = new Map();
+    const getEl = (id) => {
+      if (!elements.has(id)) elements.set(id, makeEl(id));
+      return elements.get(id);
+    };
+
+    const permBtn = makeEl('btn-permission-picker', ['composer-perm-btn', 'is-auto']);
+    const permIcon = makeEl('perm-trigger-icon', ['composer-perm-ic']);
+    const permLabel = makeEl('perm-trigger-label', ['composer-perm-label']);
+    const permPopover = makeEl('permission-popover', ['permission-popover', 'hidden']);
+    const permPopoverBody = makeEl('permission-popover-body', ['permission-popover-body']);
+    const sendBtn = makeEl('btn-send', ['composer-action-btn', 'send-btn']);
+    const composerStopBtn = makeEl('btn-composer-stop', ['composer-action-btn', 'composer-stop-btn', 'hidden']);
+    const composerInput = makeEl('composer-input');
+    const sendForm = makeEl('send-form');
+    for (const el of [
+      permBtn,
+      permIcon,
+      permLabel,
+      permPopover,
+      permPopoverBody,
+      sendBtn,
+      composerStopBtn,
+      composerInput,
+      sendForm,
+    ]) {
+      elements.set(el.id, el);
+    }
+
+    const fetchCalls = [];
+    let lastWs = null;
+    class MockWebSocket {
+      constructor() {
+        lastWs = this;
+        setImmediate(() => this.onopen?.());
+      }
+      send() {}
+      close() {}
+    }
+
+    const sandbox = {
+      URLSearchParams,
+      WebSocket: MockWebSocket,
+      window: {
+        matchMedia: () => ({ matches: false }),
+        addEventListener() {},
+      },
+      document: {
+        visibilityState: 'visible',
+        documentElement: { dataset: {}, lang: 'zh-CN', getAttribute: () => '', setAttribute() {} },
+        getElementById: getEl,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      navigator: { language: 'zh-CN' },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      },
+      fetch: async (url, opts = {}) => {
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        fetchCalls.push({ url, method: opts.method || 'GET', body });
+        const respond = (obj) => ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(obj),
+          json: async () => obj,
+        });
+        if (url === '/api/settings') {
+          return respond({ defaultPermissionMode: 'auto' });
+        }
+        if (url === '/api/conversations' && (opts.method || 'GET') === 'POST') {
+          return respond({ cascadeId: 'conv-new-1' });
+        }
+        if (url === '/api/conversations') {
+          return respond({ trajectorySummaries: {} });
+        }
+        return respond({ ok: true });
+      },
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', replace() {} },
+    };
+
+    const scripts = [
+      '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
+    ];
+    for (const rel of scripts) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+    };
+    await flush();
+
+    // 1. Default state: Auto mode from /api/settings, send button visible, stop button hidden
+    assert.equal(permBtn.classList.contains('is-auto'), true);
+    assert.equal(permBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(permLabel.textContent, '自动');
+    assert.equal(composerStopBtn.classList.contains('hidden'), true);
+    assert.equal(sendBtn.classList.contains('hidden'), false);
+
+    // 2. Open permission popover -> renders all 3 Desktop-parity options + "来自设置" badge on Auto
+    permBtn.dispatch('click', { stopPropagation() {} });
+    assert.equal(permPopover.classList.contains('hidden'), false);
+    assert.equal(permBtn.getAttribute('aria-expanded'), 'true');
+    assert.ok(permPopoverBody.innerHTML.includes('此对话'));
+    assert.ok(permPopoverBody.innerHTML.includes('请求审查'));
+    assert.ok(permPopoverBody.innerHTML.includes('自动'));
+    assert.ok(permPopoverBody.innerHTML.includes('来自设置'));
+    assert.ok(permPopoverBody.innerHTML.includes('极速'));
+
+    // 3. Pick Turbo ("极速") -> updates trigger, closes popover, sends permissionMode='turbo' & fileAccessGranted=true
+    permPopover.dispatch('click', {
+      stopPropagation() {},
+      target: {
+        closest: (sel) => (sel === '[data-pick-permission]' ? { dataset: { pickPermission: 'turbo' } } : null),
+      },
+    });
+    assert.equal(permPopover.classList.contains('hidden'), true);
+    assert.equal(permBtn.classList.contains('is-turbo'), true);
+    assert.equal(permLabel.textContent, '极速');
+
+    composerInput.value = '检查本地配置';
+    composerInput.dispatch('input');
+    sendForm.dispatch('submit', { preventDefault() {} });
+    await flush();
+
+    const createCall = fetchCalls.find((c) => c.url === '/api/conversations' && c.method === 'POST');
+    const msgCall = fetchCalls.find((c) => c.url === '/api/conversations/conv-new-1/messages' && c.method === 'POST');
+    assert.equal(createCall?.body?.permissionMode, 'turbo');
+    assert.equal(createCall?.body?.fileAccessGranted, true);
+    assert.equal(msgCall?.body?.permissionMode, 'turbo');
+    assert.equal(msgCall?.body?.fileAccessGranted, true);
+    assert.equal(JSON.parse(storage.get('aglr_perm_mode_by_conv') || '{}')['conv-new-1'], 'turbo');
+
+    // 4. While running & input empty -> stop button replaces send button in composer
+    assert.equal(composerStopBtn.classList.contains('hidden'), false);
+    assert.equal(sendBtn.classList.contains('hidden'), true);
+
+    // 5. While running & user types follow-up -> stop button stays visible alongside send button
+    composerInput.value = '补充一条指令';
+    composerInput.dispatch('input');
+    assert.equal(composerStopBtn.classList.contains('hidden'), false);
+    assert.equal(sendBtn.classList.contains('hidden'), false);
+    assert.equal(sendBtn.classList.contains('has-text'), true);
+
+    // 6. Clicking composer stop button sends POST /stop
+    composerStopBtn.dispatch('click');
+    await flush();
+    assert.ok(fetchCalls.some((c) => c.url === '/api/conversations/conv-new-1/stop' && c.method === 'POST'));
+
+    // 7. When WS reports idle -> stop button hides and send button stays visible
+    lastWs.onmessage?.({ data: JSON.stringify({ type: 'status', running: false }) });
+    await flush();
+    assert.equal(composerStopBtn.classList.contains('hidden'), true);
+    assert.equal(sendBtn.classList.contains('hidden'), false);
+
+    // 8. Switch to Review ("请求审查") -> sends permissionMode='review' & fileAccessGranted=false
+    permBtn.dispatch('click', { stopPropagation() {} });
+    permPopover.dispatch('click', {
+      stopPropagation() {},
+      target: {
+        closest: (sel) => (sel === '[data-pick-permission]' ? { dataset: { pickPermission: 'review' } } : null),
+      },
+    });
+    assert.equal(permBtn.classList.contains('is-review'), true);
+    assert.equal(permLabel.textContent, '请求审查');
+    sendForm.dispatch('submit', { preventDefault() {} });
+    await flush();
+    const secondMsgCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/messages').at(-1);
+    assert.equal(secondMsgCall?.body?.permissionMode, 'review');
+    assert.equal(secondMsgCall?.body?.fileAccessGranted, false);
+
+    // 9. Switch back to Auto ("自动") -> sends permissionMode='auto' & fileAccessGranted=false
+    permBtn.dispatch('click', { stopPropagation() {} });
+    permPopover.dispatch('click', {
+      stopPropagation() {},
+      target: {
+        closest: (sel) => (sel === '[data-pick-permission]' ? { dataset: { pickPermission: 'auto' } } : null),
+      },
+    });
+    assert.equal(permBtn.classList.contains('is-auto'), true);
+    assert.equal(permLabel.textContent, '自动');
+    composerInput.value = '继续';
+    composerInput.dispatch('input');
+    sendForm.dispatch('submit', { preventDefault() {} });
+    await flush();
+    const thirdMsgCall = fetchCalls.filter((c) => c.url === '/api/conversations/conv-new-1/messages').at(-1);
+    assert.equal(thirdMsgCall?.body?.permissionMode, 'auto');
+    assert.equal(thirdMsgCall?.body?.fileAccessGranted, false);
+  });
 }

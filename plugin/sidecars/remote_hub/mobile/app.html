@@ -107,7 +107,6 @@
         </div>
         <div class="bar-actions">
           <button type="button" class="pill-btn waiting-pill hidden" id="btn-jump-approval" data-i18n="待审批">待审批</button>
-          <button type="button" class="pill-btn stop-btn hidden" id="btn-stop" title="停止生成" data-i18n-title="停止生成" data-i18n="停止">停止</button>
         </div>
       </header>
 
@@ -173,9 +172,50 @@
         <div id="model-popover" class="model-popover hidden" role="menu" aria-label="模型选择器" data-i18n-aria-label="模型选择器">
           <div id="model-popover-body" class="model-popover-body"></div>
         </div>
+        <div id="permission-popover" class="permission-popover hidden" role="menu" aria-label="此对话权限设置" data-i18n-aria-label="此对话权限设置">
+          <div id="permission-popover-body" class="permission-popover-body"></div>
+        </div>
 
         <input type="file" id="context-image-input" class="sr-file-input" accept="image/*" multiple tabindex="-1" aria-hidden="true">
         <input type="file" id="context-file-input" class="sr-file-input" multiple tabindex="-1" aria-hidden="true">
+
+        <div class="composer-meta-bar">
+          <button type="button" id="btn-model-picker" class="model-trigger" aria-haspopup="menu" aria-expanded="false">
+            <span id="model-trigger-icon" class="composer-gspark" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
+                <defs>
+                  <linearGradient id="aglr-comp-g" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#4285F4"/>
+                    <stop offset="36%" stop-color="#9B72CB"/>
+                    <stop offset="68%" stop-color="#D96570"/>
+                    <stop offset="100%" stop-color="#F2A600"/>
+                  </linearGradient>
+                </defs>
+                <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-comp-g)"/>
+              </svg>
+            </span>
+            <span id="model-trigger-label" class="model-trigger-label" data-i18n="默认模型">默认模型</span>
+            <span class="model-caret" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.2 6.2L8 10l3.8-3.8"/>
+              </svg>
+            </span>
+          </button>
+
+          <button type="button" class="composer-perm-btn is-auto" id="btn-permission-picker" aria-haspopup="menu" aria-expanded="false" title="权限模式" aria-label="权限模式" data-i18n-title="权限模式" data-i18n-aria-label="权限模式">
+            <span class="composer-perm-ic" id="perm-trigger-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 1.8L3 3.8v3.9c0 3.1 2.1 5.6 5 6.5 2.9-.9 5-3.4 5-6.5V3.8L8 1.8z"/>
+              </svg>
+            </span>
+            <span class="composer-perm-label" id="perm-trigger-label" data-i18n="自动">自动</span>
+            <span class="model-caret" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.2 6.2L8 10l3.8-3.8"/>
+              </svg>
+            </span>
+          </button>
+        </div>
 
         <div class="composer-halo">
           <form id="send-form" class="composer-card">
@@ -200,37 +240,6 @@
                     <path d="M15.8 12.2l-3.4-3.4a1.1 1.1 0 0 0-1.55 0L4.8 14.8"/>
                   </svg>
                 </label>
-                <div class="model-split-trigger">
-                  <button type="button" id="btn-model-picker" class="model-trigger" aria-haspopup="menu" aria-expanded="false">
-                    <span id="model-trigger-icon" class="composer-gspark" aria-hidden="true">
-                      <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
-                        <defs>
-                          <linearGradient id="aglr-comp-g" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
-                            <stop offset="0%" stop-color="#4285F4"/>
-                            <stop offset="36%" stop-color="#9B72CB"/>
-                            <stop offset="68%" stop-color="#D96570"/>
-                            <stop offset="100%" stop-color="#F2A600"/>
-                          </linearGradient>
-                        </defs>
-                        <path d="M10 1.8C10.45 6.35 13.65 9.55 18.2 10C13.65 10.45 10.45 13.65 10 18.2C9.55 13.65 6.35 10.45 1.8 10C6.35 9.55 9.55 6.35 10 1.8Z" fill="url(#aglr-comp-g)"/>
-                      </svg>
-                    </span>
-                    <span id="model-trigger-label" class="model-trigger-label" data-i18n="默认模型">默认模型</span>
-                    <span class="model-caret model-only-caret" aria-hidden="true">
-                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M4.2 6.2L8 10l3.8-3.8"/>
-                      </svg>
-                    </span>
-                  </button>
-                  <button type="button" id="btn-effort-picker" class="effort-trigger hidden" aria-haspopup="menu" aria-expanded="false" title="切换思考强度" data-i18n-title="切换思考强度">
-                    <span id="effort-trigger-label">High</span>
-                    <span class="model-caret" aria-hidden="true">
-                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M4.2 6.2L8 10l3.8-3.8"/>
-                      </svg>
-                    </span>
-                  </button>
-                </div>
               </div>
 
               <div class="composer-tools-right">

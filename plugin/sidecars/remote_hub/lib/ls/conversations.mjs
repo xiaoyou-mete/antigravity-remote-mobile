@@ -377,9 +377,13 @@ export function createConversationHandlers({ router, bridge, homeDir, logger, si
 
   async function createConversation(body) {
     const safeBody = body && typeof body === 'object' ? body : {};
-    const { noProject, ...rpcBody } = safeBody;
+    const { noProject, permissionMode, ...rpcBody } = safeBody;
     const explicitNoProject = noProject === true;
-    const metadata = getMetadata(Boolean(rpcBody.fileAccessGranted));
+    const fileAccessGranted =
+      typeof rpcBody.fileAccessGranted === 'boolean'
+        ? rpcBody.fileAccessGranted
+        : String(permissionMode || '').trim().toLowerCase() === 'turbo';
+    const metadata = getMetadata(fileAccessGranted);
     const workspaceUris = explicitNoProject
       ? []
       : Array.isArray(rpcBody.workspaceUris)

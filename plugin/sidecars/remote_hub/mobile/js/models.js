@@ -621,7 +621,6 @@
       state.modelMenuView = 'models';
       $('model-popover')?.classList.add('hidden');
       $('btn-model-picker')?.setAttribute('aria-expanded', 'false');
-      $('btn-effort-picker')?.setAttribute('aria-expanded', 'false');
     }
 
     async function loadQuota() {
@@ -718,11 +717,8 @@
     }
 
     function renderModelTrigger() {
-      const splitWrap = document.querySelector('.model-split-trigger');
       const iconEl = $('model-trigger-icon');
       const labelEl = $('model-trigger-label');
-      const effortBtn = $('btn-effort-picker');
-      const effortLabel = $('effort-trigger-label');
       const tree = buildModelTree(state.models, state.modelSorts, state.groupedModels);
       const trail = findModelTrail(tree, state.selectedModel);
 
@@ -749,29 +745,18 @@
 
       if (labelEl) {
         if (trail && trail.length >= 2) {
-          labelEl.textContent = trail
+          const base = trail
             .slice(0, -1)
             .map((n) => displayNodeTitle(n.displayTitle))
             .join(' · ');
+          const leaf = displayNodeTitle(trail[trail.length - 1].displayTitle);
+          labelEl.textContent = `${base} (${leaf})`;
         } else if (trail && trail.length === 1) {
           labelEl.textContent = displayNodeTitle(trail[0].displayTitle);
         } else {
           labelEl.textContent = state.selectedModel
             ? formatSelectedModelLabel(state.models, state.selectedModel)
             : t('默认模型');
-        }
-      }
-      const hasEffort = Boolean(trail && trail.length >= 2);
-      splitWrap?.classList.toggle('has-effort', hasEffort);
-      if (effortBtn && effortLabel) {
-        if (hasEffort) {
-          const parent = trail[trail.length - 2];
-          const leaf = trail[trail.length - 1];
-          effortLabel.textContent = displayNodeTitle(leaf.displayTitle);
-          effortBtn.setAttribute('title', parent.isEffortGroup ? t('切换思考强度') : t('切换子模型 / 预设'));
-          effortBtn.classList.remove('hidden');
-        } else {
-          effortBtn.classList.add('hidden');
         }
       }
     }
@@ -893,9 +878,7 @@
       state.modelMenuPath = Array.isArray(path) ? path.slice() : path ? [path] : [];
       renderModelPicker();
       $('model-popover')?.classList.remove('hidden');
-      const atRoot = state.modelMenuPath.length === 0;
-      $('btn-model-picker')?.setAttribute('aria-expanded', atRoot ? 'true' : 'false');
-      $('btn-effort-picker')?.setAttribute('aria-expanded', atRoot ? 'false' : 'true');
+      $('btn-model-picker')?.setAttribute('aria-expanded', 'true');
       if (!state.models.length) loadModels();
     }
 
@@ -906,7 +889,6 @@
       renderModelPicker();
       $('model-popover')?.classList.remove('hidden');
       $('btn-model-picker')?.setAttribute('aria-expanded', 'true');
-      $('btn-effort-picker')?.setAttribute('aria-expanded', 'false');
       loadModels();
       loadQuota();
     }

@@ -56,6 +56,10 @@ export async function runLsDirectTests() {
             return reply(200, {
               clientModelConfigs: [{ label: 'Neon High', modelOrAlias: { model: 'gemini-4-neon-high' } }],
             });
+          case 'GetUserSettings':
+            return reply(200, {
+              autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+            });
           case 'RetrieveUserQuotaSummary':
             return reply(200, {
               response: {
@@ -237,11 +241,14 @@ export async function runLsDirectTests() {
       const appHtmlZh = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text();
       assert.ok(appHtmlZh.includes('<html lang="zh-CN" data-host-locale="zh-CN">'));
       assert.ok(appHtml.includes('id="btn-model-picker"'));
-      assert.ok(appHtml.includes('id="btn-effort-picker"'));
+      assert.ok(!appHtml.includes('id="btn-effort-picker"'));
       assert.ok(appHtml.includes('id="model-popover"'));
       assert.ok(!appHtml.includes('id="quota-popover"'));
       assert.ok(!appHtml.includes('id="composer-quota"'));
+      assert.ok(!appHtml.includes('id="btn-stop"'));
       assert.ok(appHtml.includes('id="btn-composer-stop"'));
+      assert.ok(appHtml.includes('id="btn-permission-picker"'));
+      assert.ok(appHtml.includes('id="permission-popover"'));
       assert.ok(appHtml.includes('id="btn-add-context"'));
       assert.ok(appHtml.includes('id="btn-add-image"'));
       assert.ok(appHtml.includes('class="sr-file-input"'));
@@ -309,6 +316,10 @@ export async function runLsDirectTests() {
       const workspaces = await apiJson('/api/workspaces');
       assert.equal(workspaces.data.workspaceInfos[0].workspaceUri, 'file:///tmp/demo-app');
       assert.equal(workspaces.data.homeDirPath, '/Users/demo');
+
+      const settings = await apiJson('/api/settings');
+      assert.equal(settings.status, 200);
+      assert.equal(settings.data.defaultPermissionMode, 'auto');
 
       const convs = await apiJson('/api/conversations');
       assert.equal(convs.data.trajectorySummaries[cascadeId].summary, 'Mock Session');
@@ -507,6 +518,66 @@ export async function runLsDirectTests() {
       assert.equal(noProjectStartCall.body.workspaceUris, undefined);
       assert.equal(noProjectStartCall.body.noProject, undefined);
       assert.equal(noProjectStartCall.body.source, 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT');
+      assert.equal(noProjectStartCall.body.metadata.allowFileAccess, undefined);
+
+      const createdWithTurbo = await apiJson('/api/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ noProject: true, permissionMode: 'turbo' }),
+      });
+      assert.equal(createdWithTurbo.status, 201);
+      const turboStartCall = calls.filter((c) => c.method === 'StartCascade').at(-1);
+      assert.equal(turboStartCall.body.permissionMode, undefined);
+      assert.equal(turboStartCall.body.metadata.allowFileAccess, true);
+      assert.equal(turboStartCall.body.metadata.allWorkspaceTrustGranted, true);
+
+      const reviewMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ items: [{ type: 'text', text: '沙箱检查' }], permissionMode: 'review' }),
+      });
+      assert.equal(reviewMsg.status, 200);
+      const reviewCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
+      assert.equal(reviewCall.body.metadata.allowFileAccess, undefined);
+      assert.equal(
+        reviewCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
+        'CASCADE_COMMANDS_AUTO_EXECUTION_OFF'
+      );
+      assert.equal(
+        reviewCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
+        'ARTIFACT_REVIEW_MODE_ALWAYS'
+      );
+
+      const autoMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ items: [{ type: 'text', text: '自动检查' }], permissionMode: 'auto' }),
+      });
+      assert.equal(autoMsg.status, 200);
+      const autoCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
+      assert.equal(autoCall.body.metadata.allowFileAccess, undefined);
+      assert.equal(
+        autoCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
+        'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO'
+      );
+      assert.equal(
+        autoCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
+        'ARTIFACT_REVIEW_MODE_AUTO'
+      );
+
+      const turboMsg = await apiJson(`/api/conversations/${newCascadeId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ items: [{ type: 'text', text: '极速执行' }], permissionMode: 'turbo' }),
+      });
+      assert.equal(turboMsg.status, 200);
+      const turboMsgCall = calls.filter((c) => c.method === 'SendUserCascadeMessage').at(-1);
+      assert.equal(turboMsgCall.body.metadata.allowFileAccess, true);
+      assert.equal(turboMsgCall.body.metadata.allWorkspaceTrustGranted, true);
+      assert.equal(
+        turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.runCommand.autoCommandConfig.autoExecutionPolicy,
+        'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER'
+      );
+      assert.equal(
+        turboMsgCall.body.cascadeConfig.plannerConfig.toolConfig.notifyUser.artifactReviewMode,
+        'ARTIFACT_REVIEW_MODE_TURBO'
+      );
 
       assert.equal((await apiJson(`/api/conversations/${newCascadeId}`, { method: 'DELETE' })).status, 200);
       assert.equal(calls.some((c) => c.method === 'DeleteCascadeTrajectory' && c.body.cascadeId === newCascadeId), true);

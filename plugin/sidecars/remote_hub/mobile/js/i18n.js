@@ -277,6 +277,17 @@
     '关闭预览': 'Close preview',
     '预览图片': 'Preview image',
     'No project': 'No project',
+    '此对话': 'This conversation',
+    '来自设置': 'From settings',
+    '权限模式': 'Permission mode',
+    '此对话权限设置': 'Conversation permission policy',
+    '请求审查': 'Request Review',
+    '在沙箱中运行命令；执行敏感操作前先询问。': 'Run commands in sandbox; ask before sensitive actions.',
+    '自动': 'Auto',
+    '自动决定是否运行命令。': 'Automatically decide whether to run commands.',
+    '极速': 'Turbo',
+    '无限制运行所有命令。': 'Run all commands without restrictions.',
+    '已切换为「{mode}」模式': 'Switched to {mode} mode',
   };
 
   function normalizeLang(lang) {

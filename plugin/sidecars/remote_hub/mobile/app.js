@@ -17,7 +17,7 @@
   };
   const { SVG_ICONS } = AGLR;
   const { baseName } = AGLR.utils;
-  const { buildModelTree, findModelTrail, createModelController } = AGLR.models;
+  const { createModelController } = AGLR.models;
   const {
     GROUP_PREVIEW_COUNT,
     GROUP_EXPAND_STEP,
@@ -40,6 +40,28 @@
   const PAGE_SIZE = 100;
   const THEME_KEY = 'aglr_theme';
   const MODEL_KEY = 'aglr_model';
+  const PERM_MODE_MAP_KEY = 'aglr_perm_mode_by_conv';
+  const MAX_PERM_MODE_ENTRIES = 200;
+  const PERMISSION_OPTIONS = [
+    {
+      id: 'review',
+      icon: 'permReview',
+      titleKey: '请求审查',
+      descKey: '在沙箱中运行命令；执行敏感操作前先询问。',
+    },
+    {
+      id: 'auto',
+      icon: 'permAuto',
+      titleKey: '自动',
+      descKey: '自动决定是否运行命令。',
+    },
+    {
+      id: 'turbo',
+      icon: 'permTurbo',
+      titleKey: '极速',
+      descKey: '无限制运行所有命令。',
+    },
+  ];
   const COLLAPSED_GROUPS_KEY = 'aglr_collapsed_groups';
   const FEEDBACK_KEY = 'aglr_msg_feedback';
   const SEEN_CONV_KEY = 'aglr_conv_seen';
@@ -196,6 +218,36 @@
     }
   }
 
+  function normalizePermissionMode(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    return v === 'review' || v === 'auto' || v === 'turbo' ? v : '';
+  }
+
+  function loadPermissionModeMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PERM_MODE_MAP_KEY) || '{}');
+      const map = new Map();
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          const mode = normalizePermissionMode(v);
+          if (k && mode) map.set(k, mode);
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  function savePermissionModeMap(map) {
+    try {
+      const entries = [...map.entries()].slice(-MAX_PERM_MODE_ENTRIES);
+      localStorage.setItem(PERM_MODE_MAP_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   const state = {
     conversations: [],
     workspaces: [],
@@ -205,6 +257,9 @@
     quota: [],
     quotaError: '',
     selectedModel: localStorage.getItem(MODEL_KEY) || '',
+    defaultPermissionMode: 'auto',
+    permissionModeByConv: loadPermissionModeMap(),
+    permissionMenuOpen: false,
     modelMenuOpen: false,
     modelMenuPath: [],
     modelMenuView: 'models',
@@ -562,15 +617,113 @@
     const running = isConversationRunning();
     const sendBtn = $('btn-send');
     const composerStopBtn = $('btn-composer-stop');
-    const headerStopBtn = $('btn-stop');
 
-    const showComposerStop = Boolean(running && !hasPayload && state.activeId);
-    if (composerStopBtn) composerStopBtn.classList.toggle('hidden', !showComposerStop);
+    const showStop = Boolean(running && state.activeId);
+    const showSend = !showStop || hasPayload;
+    if (composerStopBtn) composerStopBtn.classList.toggle('hidden', !showStop);
     if (sendBtn) {
-      sendBtn.classList.toggle('hidden', showComposerStop);
+      sendBtn.classList.toggle('hidden', !showSend);
       sendBtn.classList.toggle('has-text', hasPayload);
     }
-    if (headerStopBtn) headerStopBtn.classList.toggle('hidden', !(running && hasPayload));
+  }
+
+  function getPermissionConvKey() {
+    return state.activeId || '__draft__';
+  }
+
+  function getActivePermissionMode() {
+    const saved = state.permissionModeByConv.get(getPermissionConvKey());
+    return saved || state.defaultPermissionMode || 'auto';
+  }
+
+  function getPermissionOption(mode) {
+    return PERMISSION_OPTIONS.find((o) => o.id === mode) || PERMISSION_OPTIONS[1];
+  }
+
+  function syncPermissionTrigger() {
+    const btn = $('btn-permission-picker');
+    if (!btn) return;
+    const mode = getActivePermissionMode();
+    const opt = getPermissionOption(mode);
+    btn.classList.toggle('is-review', mode === 'review');
+    btn.classList.toggle('is-auto', mode === 'auto');
+    btn.classList.toggle('is-turbo', mode === 'turbo');
+    btn.setAttribute('aria-expanded', state.permissionMenuOpen ? 'true' : 'false');
+    const tip = `${t('权限模式')}: ${t(opt.titleKey)}`;
+    btn.setAttribute('title', tip);
+    btn.setAttribute('aria-label', tip);
+    const iconEl = $('perm-trigger-icon');
+    if (iconEl) iconEl.innerHTML = SVG_ICONS[opt.icon] || SVG_ICONS.permAuto;
+    const labelEl = $('perm-trigger-label');
+    if (labelEl) labelEl.textContent = t(opt.titleKey);
+  }
+
+  function renderPermissionPopover() {
+    const body = $('permission-popover-body');
+    if (!body) return;
+    const activeMode = getActivePermissionMode();
+    const defMode = state.defaultPermissionMode || 'auto';
+    const rowsHtml = PERMISSION_OPTIONS.map((opt) => {
+      const isActive = opt.id === activeMode;
+      const isDefault = opt.id === defMode;
+      const badgeHtml = isDefault
+        ? `<span class="perm-row-badge">${esc(t('来自设置'))}${SVG_ICONS.infoCircle}</span>`
+        : '';
+      return (
+        `<button type="button" class="perm-row${isActive ? ' active' : ''}" role="menuitemradio" aria-checked="${isActive ? 'true' : 'false'}" data-pick-permission="${opt.id}">` +
+        `<span class="perm-row-ic">${SVG_ICONS[opt.icon] || SVG_ICONS.permAuto}</span>` +
+        '<span class="perm-row-stack">' +
+        `<span class="perm-row-head"><span class="perm-row-title">${esc(t(opt.titleKey))}</span>${badgeHtml}</span>` +
+        `<span class="perm-row-desc">${esc(t(opt.descKey))}</span>` +
+        '</span>' +
+        `<span class="perm-row-check">${isActive ? SVG_ICONS.check : ''}</span>` +
+        '</button>'
+      );
+    }).join('');
+    body.innerHTML =
+      `<div class="perm-menu-head"><span>${esc(t('此对话'))}</span>${SVG_ICONS.infoCircle}</div>` +
+      rowsHtml;
+  }
+
+  function openPermissionPopover() {
+    modelCtrl.closeModelPopover();
+    ctxCtrl.close();
+    state.permissionMenuOpen = true;
+    renderPermissionPopover();
+    $('permission-popover')?.classList.remove('hidden');
+    syncPermissionTrigger();
+  }
+
+  function closePermissionPopover() {
+    if (!state.permissionMenuOpen && $('permission-popover')?.classList.contains('hidden')) return;
+    state.permissionMenuOpen = false;
+    $('permission-popover')?.classList.add('hidden');
+    syncPermissionTrigger();
+  }
+
+  function selectPermissionMode(mode) {
+    const norm = normalizePermissionMode(mode);
+    if (!norm) return;
+    state.permissionModeByConv.set(getPermissionConvKey(), norm);
+    savePermissionModeMap(state.permissionModeByConv);
+    closePermissionPopover();
+    syncPermissionTrigger();
+    const opt = getPermissionOption(norm);
+    showToast(t('已切换为「{mode}」模式', { mode: t(opt.titleKey) }));
+  }
+
+  async function loadSettings() {
+    try {
+      const res = await api('/api/settings');
+      const def = normalizePermissionMode(res?.defaultPermissionMode);
+      if (def) {
+        state.defaultPermissionMode = def;
+        syncPermissionTrigger();
+        if (state.permissionMenuOpen) renderPermissionPopover();
+      }
+    } catch {
+      // non-fatal
+    }
   }
 
   function renderChatHeader() {
@@ -627,6 +780,7 @@
     onAttachmentsChanged: syncComposerActionState,
     closeOtherPopovers: () => {
       modelCtrl.closeModelPopover();
+      closePermissionPopover();
     },
   });
 
@@ -725,6 +879,7 @@
     const gen = state.gen;
     closeWs();
     wsPickerCtrl.close();
+    closePermissionPopover();
 
     state.activeId = cascadeId;
     const hit = state.conversations.find((c) => c.id === cascadeId);
@@ -753,6 +908,7 @@
     renderConversationList();
     updateBackButtonBadge();
     renderChatHeader();
+    syncPermissionTrigger();
     reportPresence();
 
     try {
@@ -943,11 +1099,14 @@
 
     const optimisticId = globalThis.crypto?.randomUUID?.() || `opt-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const wasDraft = !state.activeId;
+    const permMode = getActivePermissionMode();
+    const fileAccessGranted = permMode === 'turbo';
     const wsUri = state.selectedWorkspaceUri || $('new-conv-workspace')?.value || undefined;
     input.value = '';
     input.style.height = 'auto';
     ctxCtrl.clearAttachments();
     wsPickerCtrl.close();
+    closePermissionPopover();
     syncComposerActionState();
 
     if (wasDraft) {
@@ -977,11 +1136,16 @@
           method: 'POST',
           body: JSON.stringify({
             ...(wsUri ? { workspaceFolderAbsoluteUri: wsUri } : { noProject: true }),
-            fileAccessGranted: false,
+            permissionMode: permMode,
+            fileAccessGranted,
           }),
         });
         targetId = created.cascadeId;
         state.activeId = targetId;
+        if (state.permissionModeByConv.has('__draft__')) {
+          state.permissionModeByConv.set(targetId, permMode);
+          savePermissionModeMap(state.permissionModeByConv);
+        }
         state.activeSummary = {
           summary: t('新会话'),
           status: 'CASCADE_RUN_STATUS_RUNNING',
@@ -990,6 +1154,7 @@
         state.wsRunning = true;
         state.wsStatusKnown = false;
         renderChatHeader();
+        syncPermissionTrigger();
       }
 
       await api(`/api/conversations/${encodeURIComponent(targetId)}/messages`, {
@@ -999,7 +1164,8 @@
           ...(payload.media.length ? { media: payload.media } : {}),
           clientMessageId: optimisticId,
           ...modelCtrl.modelPayload(),
-          fileAccessGranted: false,
+          permissionMode: permMode,
+          fileAccessGranted,
         }),
       });
       if (wasDraft) {
@@ -1296,6 +1462,7 @@
     closeWs();
     modelCtrl.closeModelPopover();
     ctxCtrl.close();
+    closePermissionPopover();
 
     state.activeId = '';
     state.activeSummary = null;
@@ -1325,6 +1492,7 @@
     setStatusDot('ws-pill', 'ok', t('就绪'));
     renderConversationList();
     renderChatHeader();
+    syncPermissionTrigger();
     reportPresence();
     $('composer-input')?.focus();
   }
@@ -1353,6 +1521,8 @@
       setStatusDot('ws-pill', 'ok', t('就绪'));
     }
     syncComposerActionState();
+    syncPermissionTrigger();
+    if (state.permissionMenuOpen) renderPermissionPopover();
   }
 
   // ---- DOM Events ----
@@ -1495,8 +1665,17 @@
     loadConversations({ silent: true });
   });
 
-  $('btn-stop')?.addEventListener('click', stopActiveConversation);
   $('btn-composer-stop')?.addEventListener('click', stopActiveConversation);
+  $('btn-permission-picker')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.permissionMenuOpen) closePermissionPopover();
+    else openPermissionPopover();
+  });
+  $('permission-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pick = e.target.closest('[data-pick-permission]');
+    if (pick) selectPermissionMode(pick.dataset.pickPermission);
+  });
 
   $('btn-jump-approval')?.addEventListener('click', () => {
     const target = $('chat-stream').querySelector('[data-approval-waiting="1"]');
@@ -1667,6 +1846,10 @@
     }
     if (!$('lightbox')?.classList.contains('hidden')) {
       closeLightbox();
+      return;
+    }
+    if (state.permissionMenuOpen) {
+      closePermissionPopover();
     }
   });
 
@@ -1702,7 +1885,7 @@
         .catch(() => showToast(t('复制失败')));
     }
 
-    if (state.modelMenuOpen && !e.target.closest('#model-popover') && !e.target.closest('.model-split-trigger')) {
+    if (state.modelMenuOpen && !e.target.closest('#model-popover') && !e.target.closest('#btn-model-picker')) {
       modelCtrl.closeModelPopover();
     }
     if (state.workspaceMenuOpen && !e.target.closest('#ws-picker')) {
@@ -1710,6 +1893,9 @@
     }
     if (state.contextMenuOpen && !e.target.closest('#context-popover') && !e.target.closest('#btn-add-context')) {
       ctxCtrl.close();
+    }
+    if (state.permissionMenuOpen && !e.target.closest('#permission-popover') && !e.target.closest('#btn-permission-picker')) {
+      closePermissionPopover();
     }
   });
 
@@ -1743,6 +1929,7 @@
   $('btn-add-image')?.addEventListener('click', () => {
     ctxCtrl.close();
     modelCtrl.closeModelPopover();
+    closePermissionPopover();
   });
 
   $('context-image-input')?.addEventListener('change', (e) => {
@@ -1809,27 +1996,12 @@
   $('btn-model-picker')?.addEventListener('click', (e) => {
     e.stopPropagation();
     ctxCtrl.close();
-    if (state.modelMenuOpen && state.modelMenuPath.length === 0) {
+    closePermissionPopover();
+    if (state.modelMenuOpen) {
       modelCtrl.closeModelPopover();
     } else {
       modelCtrl.openModelPopover([]);
     }
-  });
-
-  $('btn-effort-picker')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    ctxCtrl.close();
-    const tree = buildModelTree(state.models, state.modelSorts, state.groupedModels);
-    const trail = findModelTrail(tree, state.selectedModel);
-    if (!trail || trail.length < 2) return;
-    const parentPath = trail.slice(0, -1).map((n) => n.key);
-    const samePath =
-      state.modelMenuOpen &&
-      state.modelMenuView === 'models' &&
-      state.modelMenuPath.length === parentPath.length &&
-      state.modelMenuPath.every((seg, i) => seg === parentPath[i]);
-    if (samePath) modelCtrl.closeModelPopover();
-    else modelCtrl.openModelPopover(parentPath);
   });
 
   $('model-popover')?.addEventListener('click', (e) => {
@@ -2114,8 +2286,10 @@
 
   // Boot
   syncComposerActionState();
+  syncPermissionTrigger();
   ensureSessionBackup();
   loadHealth();
+  loadSettings();
   modelCtrl.loadModels();
   modelCtrl.loadQuota();
   loadWorkspaces();

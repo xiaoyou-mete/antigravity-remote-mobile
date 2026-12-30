@@ -313,13 +313,6 @@ select {
   color: var(--fg);
 }
 
-.pill-btn.stop-btn {
-  background: rgba(229, 57, 53, 0.12);
-  border-color: rgba(229, 57, 53, 0.32);
-  color: var(--stop-red);
-  font-weight: 600;
-}
-
 .pill-btn.waiting-pill {
   background: rgba(197, 118, 0, 0.13);
   border-color: rgba(197, 118, 0, 0.36);

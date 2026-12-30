@@ -19,6 +19,49 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 10;
 const CONV_RE = /^\/api\/conversations\/([^/]+)(?:\/(.*))?$/;
 
+const PERMISSION_TOOL_CONFIGS = {
+  review: {
+    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF' } },
+    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_ALWAYS' },
+  },
+  auto: {
+    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO' } },
+    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_AUTO' },
+  },
+  turbo: {
+    runCommand: { autoCommandConfig: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER' } },
+    notifyUser: { artifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO' },
+  },
+};
+
+function normalizePermissionMode(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return v === 'review' || v === 'auto' || v === 'turbo' ? v : '';
+}
+
+function resolveDefaultPermissionMode(settings) {
+  if (!settings || typeof settings !== 'object') return 'auto';
+  const candidates = [
+    settings.autoExecutionPolicy,
+    settings.terminalAutoExecutionPolicy,
+    settings.cascadeAutoExecutionPolicy,
+    settings.permissionPreset,
+    settings.userSettings?.autoExecutionPolicy,
+    settings.userSettings?.terminalAutoExecutionPolicy,
+    settings.userSettings?.cascadeAutoExecutionPolicy,
+    settings.userSettings?.cascadeConfig?.plannerConfig?.toolConfig?.runCommand?.autoCommandConfig?.autoExecutionPolicy,
+    settings.cascadeConfig?.plannerConfig?.toolConfig?.runCommand?.autoCommandConfig?.autoExecutionPolicy,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const upper = raw.trim().toUpperCase();
+    if (upper.includes('EAGER') || upper.includes('TURBO')) return 'turbo';
+    if (upper.includes('OFF') || upper.includes('REVIEW') || upper.includes('ASK')) return 'review';
+    if (upper.includes('AUTO')) return 'auto';
+  }
+  return 'auto';
+}
+
 function sanitizeMediaList(rawMedia) {
   if (rawMedia === undefined || rawMedia === null) return [];
   if (!Array.isArray(rawMedia)) {
@@ -220,6 +263,17 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
         return sendJson(res, 200, wsData);
       }
 
+      if (method === 'GET' && pathname === '/api/settings') {
+        try {
+          const raw = await router.rpcAny('GetUserSettings');
+          return sendJson(res, 200, {
+            defaultPermissionMode: resolveDefaultPermissionMode(raw),
+          });
+        } catch {
+          return sendJson(res, 200, { defaultPermissionMode: 'auto' });
+        }
+      }
+
       if (pathname === '/api/conversations') {
         if (method === 'GET') {
           const convData = await listConversations();
@@ -265,21 +319,28 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
             if (items.length === 0 && media.length === 0) {
               throw new RPCError('Message requires text items or media attachments', 'invalid_argument');
             }
-            const metadata = getMetadata(Boolean(b.fileAccessGranted));
+            const permissionMode = normalizePermissionMode(b.permissionMode);
+            const fileAccessGranted =
+              typeof b.fileAccessGranted === 'boolean'
+                ? b.fileAccessGranted
+                : permissionMode === 'turbo';
+            const metadata = getMetadata(fileAccessGranted);
             const { count: preSendStepCount, instance } = await router.getStepCount(id, undefined, false);
 
             const request = { metadata, cascadeId: id, items };
             if (media.length > 0) request.media = media;
-            if (b.model || b.plannerType) {
+            if (b.model || b.plannerType || permissionMode) {
               const executionModel =
                 typeof b.executionModel === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(b.executionModel)
                   ? b.executionModel
                   : '';
+              const toolConfig = permissionMode ? PERMISSION_TOOL_CONFIGS[permissionMode] : null;
               request.cascadeConfig = {
                 plannerConfig: {
                   plannerTypeConfig: b.plannerType === 'planning' ? { planning: {} } : { conversational: {} },
                   ...(b.model ? { requestedModel: { model: b.model } } : {}),
                   ...(b.model && executionModel ? { planModel: b.model, planExecuteConfig: { executionModel } } : {}),
+                  ...(toolConfig ? { toolConfig } : {}),
                 },
               };
             }
