@@ -42,15 +42,126 @@
     'CORTEX_STEP_STATUS_INVALID',
   ]);
 
-  function getFilePermissionRequest(step) {
-    const fpr =
+  const PERMISSION_SCOPE_BY_NUM = {
+    1: 'PERMISSION_SCOPE_ONCE',
+    2: 'PERMISSION_SCOPE_CONVERSATION',
+    3: 'PERMISSION_SCOPE_WORKSPACE',
+    4: 'PERMISSION_SCOPE_GLOBAL',
+    5: 'PERMISSION_SCOPE_PROJECT',
+  };
+
+  function normalizePermissionScope(raw) {
+    if (typeof raw === 'number' && Number.isInteger(raw) && PERMISSION_SCOPE_BY_NUM[raw]) {
+      return PERMISSION_SCOPE_BY_NUM[raw];
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim().toUpperCase();
+      if (
+        s === 'PERMISSION_SCOPE_ONCE' ||
+        s === 'PERMISSION_SCOPE_CONVERSATION' ||
+        s === 'PERMISSION_SCOPE_WORKSPACE' ||
+        s === 'PERMISSION_SCOPE_GLOBAL' ||
+        s === 'PERMISSION_SCOPE_PROJECT'
+      ) {
+        return s;
+      }
+    }
+    return '';
+  }
+
+  function normalizePersistSuggestionType(raw) {
+    if (raw === 1) return 'suggested';
+    if (raw === 2) return 'blocked';
+    if (typeof raw === 'string') {
+      const s = raw.trim().toUpperCase();
+      if (s === 'PERSIST_SUGGESTION_TYPE_SUGGESTED') return 'suggested';
+      if (s === 'PERSIST_SUGGESTION_TYPE_BLOCKED') return 'blocked';
+    }
+    return 'unspecified';
+  }
+
+  function stripActionGrantWrapper(raw, action) {
+    const s = String(raw || '').trim();
+    const act = String(action || '').trim();
+    if (act && s.startsWith(`${act}(`) && s.endsWith(')')) {
+      return s.slice(act.length + 1, -1);
+    }
+    return s;
+  }
+
+  function formatPersistGrantString(raw, action) {
+    const s = String(raw || '').trim();
+    const act = String(action || '').trim();
+    if (!s || !act) return '';
+    if (s.startsWith(`${act}(`) && s.endsWith(')')) return s;
+    if (act === 'custom') return '';
+    return `${act}(${s})`;
+  }
+
+  function formatReviewBypassDurationLabel(raw) {
+    if (!raw) return '';
+    let secs = 0;
+    if (typeof raw === 'object') {
+      secs = Number(raw.seconds || 0) + Number(raw.nanos || 0) / 1e9;
+    } else if (typeof raw === 'string') {
+      const m = /([\d.]+)\s*s/i.exec(raw.trim());
+      if (m) secs = parseFloat(m[1]);
+    } else if (typeof raw === 'number') {
+      secs = raw;
+    }
+    if (!Number.isFinite(secs) || secs <= 0) return '';
+    if (secs >= 3600) {
+      const hrs = Math.round(secs / 3600);
+      return t('{h}小时', { h: hrs });
+    }
+    if (secs >= 60) {
+      const mins = Math.round(secs / 60);
+      return t('{n}分钟', { n: mins });
+    }
+    return `${Math.round(secs)}s`;
+  }
+
+  function splitPatternTemplate(templateKey, pattern) {
+    if (!pattern) return { labelPrefix: t(templateKey), pattern: '', labelSuffix: '' };
+    const sentinel = '\u0000';
+    const rendered = t(templateKey, { pattern: sentinel });
+    const idx = rendered.indexOf(sentinel);
+    if (idx < 0) return { labelPrefix: rendered, pattern: '', labelSuffix: '' };
+    return {
+      labelPrefix: rendered.slice(0, idx),
+      pattern,
+      labelSuffix: rendered.slice(idx + 1),
+    };
+  }
+
+  function formatAllowActionTitle(desc) {
+    const clean = String(desc || '').trim().replace(/[?？]+$/, '');
+    return clean ? t('允许 {action}?', { action: clean }) : '';
+  }
+
+  function formatBlockReason(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s === 'BLOCK_REASON_UNSPECIFIED') return '';
+    if (s === 'BLOCK_REASON_OUTSIDE_WORKSPACE') return t('位于工作区外');
+    if (s === 'BLOCK_REASON_GITIGNORED') return t('被 .gitignore 忽略');
+    return s.replace(/^BLOCK_REASON_/, '').replace(/_/g, ' ').toLowerCase();
+  }
+
+  function getLegacyFilePermissionRequest(step) {
+    return (
       step.filePermissionRequest ||
       step.viewFile?.filePermissionRequest ||
       step.listDirectory?.filePermissionRequest ||
       step.codeAction?.filePermissionRequest ||
       step.grepSearch?.filePermissionRequest ||
       step.viewFileOutline?.filePermissionRequest ||
-      step.viewCodeItem?.filePermissionRequest;
+      step.viewCodeItem?.filePermissionRequest ||
+      null
+    );
+  }
+
+  function getFilePermissionRequest(step) {
+    const fpr = getLegacyFilePermissionRequest(step);
 
     if (fpr) {
       return {
@@ -60,13 +171,15 @@
       };
     }
 
+    const isRunCmd = step.type === 'CORTEX_STEP_TYPE_RUN_COMMAND' && Boolean(step.runCommand);
     const perm = step.requestedInteraction?.permission;
-    if (perm?.resource && (perm.resource.action === 'read_file' || perm.resource.action === 'write_file')) {
+    if (!isRunCmd && perm?.resource && (perm.resource.action === 'read_file' || perm.resource.action === 'write_file')) {
       return {
         absolutePathUri: perm.resource.target || '',
         isDirectory: false,
         action: perm.resource.action,
         responseKind: 'permission',
+        perm,
       };
     }
     return null;
@@ -74,6 +187,269 @@
 
   function getPermissionRequest(step) {
     return step.requestedInteraction?.permission || null;
+  }
+
+  function buildApprovalModel(step, absIdx = 0) {
+    if (!step || typeof step !== 'object') return null;
+    const perm = getPermissionRequest(step);
+    const legacyFpr = getLegacyFilePermissionRequest(step);
+    const cmd = step.type === 'CORTEX_STEP_TYPE_RUN_COMMAND' && step.runCommand ? step.runCommand : null;
+
+    if (!perm && !legacyFpr && !cmd) return null;
+
+    const action = String(
+      perm?.resource?.action ||
+        (cmd ? 'command' : '') ||
+        legacyFpr?.action ||
+        (step.codeAction ? 'write_file' : '')
+    ).trim();
+    const isCommand = Boolean(cmd || action === 'command' || action === 'unsandboxed');
+    const isUrl = action === 'read_url' || action === 'execute_url' || action === 'download_url';
+    const isFile = Boolean(legacyFpr || action === 'read_file' || action === 'write_file');
+    const iconKind = isCommand ? 'terminal' : isUrl ? 'globe' : isFile ? 'file' : 'lock';
+
+    const tcArgs = parseToolArgsJson(step.metadata?.toolCall?.argumentsJson) || {};
+    const toolSummary = String(step.metadata?.toolSummary || tcArgs.toolSummary || '').trim();
+
+    let title = '';
+    if (perm?.actionDescription && String(perm.actionDescription).trim()) {
+      title = formatAllowActionTitle(perm.actionDescription);
+    } else if (action === 'unsandboxed') {
+      title = toolSummary ? formatAllowActionTitle(toolSummary) : t('允许在沙箱外运行此命令?');
+    } else if (isCommand) {
+      title = toolSummary ? formatAllowActionTitle(toolSummary) : t('允许运行此命令?');
+    } else if (action === 'write_file') {
+      title = t('允许写入此路径?');
+    } else if (action === 'read_file') {
+      title = t('允许读取此路径?');
+    } else if (legacyFpr) {
+      title = t('允许访问此路径?');
+    } else if (action === 'read_url') {
+      title = t('允许访问此网页?');
+    } else if (action === 'execute_url') {
+      title = t('允许在此网站执行操作?');
+    } else if (action === 'download_url') {
+      title = t('允许从此链接下载?');
+    } else if (action === 'mcp') {
+      title = toolSummary ? formatAllowActionTitle(toolSummary) : t('允许调用此 MCP 工具?');
+    } else {
+      title = toolSummary ? formatAllowActionTitle(toolSummary) : t('允许执行此操作?');
+    }
+
+    const reason = String(
+      perm?.reason ||
+        perm?.workflowCall?.workflowDescription ||
+        perm?.triggerSource?.detail ||
+        formatBlockReason(legacyFpr?.blockReason) ||
+        ''
+    ).trim();
+
+    const codeText = String(
+      (cmd ? cmd.proposedCommandLine || cmd.commandLine || cmd.command || '' : '') ||
+        perm?.resource?.target ||
+        legacyFpr?.absolutePathUri ||
+        step.metadata?.toolCall?.name ||
+        ''
+    ).trim();
+    const cwd = String(cmd?.cwd || '').trim();
+    const isDirectory = Boolean(legacyFpr?.isDirectory);
+
+    const options = [];
+    let responseKind = 'permission';
+    let absolutePathUri = '';
+
+    if (legacyFpr && !perm) {
+      responseKind = 'filePermission';
+      absolutePathUri = String(legacyFpr.absolutePathUri || '').trim();
+      options.push({
+        id: 'once',
+        kind: 'allow',
+        labelPrefix: t('是，仅允许这一次'),
+        pattern: '',
+        labelSuffix: '',
+        payload: { allow: true, scope: 1 },
+      });
+      const convParts = absolutePathUri
+        ? splitPatternTemplate('是，并在此对话中始终允许“{pattern}”', absolutePathUri)
+        : { labelPrefix: t('是，并在此对话中始终允许'), pattern: '', labelSuffix: '' };
+      options.push({
+        id: 'conversation',
+        kind: 'allow',
+        ...convParts,
+        payload: { allow: true, scope: 2 },
+      });
+      options.push({
+        id: 'deny',
+        kind: 'deny',
+        labelPrefix: t('否'),
+        pattern: '',
+        labelSuffix: '',
+        hasInput: false,
+        placeholder: '',
+        payload: { allow: false, scope: 0 },
+      });
+    } else if (perm) {
+      responseKind = 'permission';
+      const persistType = normalizePersistSuggestionType(perm.persistSuggestionType);
+      const rawFilter = Array.isArray(perm.approvalScopeFilter) ? perm.approvalScopeFilter : [];
+      const scopeFilter = [];
+      for (const s of rawFilter) {
+        const norm = normalizePermissionScope(s);
+        if (norm && !scopeFilter.includes(norm)) scopeFilter.push(norm);
+      }
+      const hasFilter = scopeFilter.length > 0;
+      const allowsScope = (sc) => !hasFilter || scopeFilter.includes(sc);
+
+      const target = String(perm.resource?.target || codeText || '').trim();
+      const suggested = String(perm.suggestedPersistPattern || '').trim();
+      const canUseSuggested = persistType !== 'blocked' && Boolean(suggested);
+      const convPatternRaw = canUseSuggested ? suggested : target;
+      const convDisplayPattern = stripActionGrantWrapper(convPatternRaw, action);
+      const convGrantStr = canUseSuggested ? formatPersistGrantString(suggested, action) : '';
+
+      const persistPatternRaw = suggested || target;
+      const persistDisplayPattern = stripActionGrantWrapper(persistPatternRaw, action);
+      const persistGrantStr = formatPersistGrantString(persistPatternRaw, action);
+
+      if (allowsScope('PERMISSION_SCOPE_ONCE')) {
+        options.push({
+          id: 'once',
+          kind: 'allow',
+          labelPrefix: perm.onceCoversTask ? t('是，仅允许本次任务') : t('是，仅允许这一次'),
+          pattern: '',
+          labelSuffix: '',
+          payload: { allow: true, scope: 'PERMISSION_SCOPE_ONCE' },
+        });
+      }
+
+      if (perm.reviewBypassLabel || perm.reviewBypassDuration) {
+        const durLabel = formatReviewBypassDurationLabel(perm.reviewBypassDuration);
+        const bypassText =
+          String(perm.reviewBypassLabel || '').trim() ||
+          (durLabel ? t('是，并在接下来的 {duration} 内跳过审查', { duration: durLabel }) : t('是，并暂时跳过审查'));
+        options.push({
+          id: 'bypass',
+          kind: 'allow',
+          labelPrefix: bypassText,
+          pattern: '',
+          labelSuffix: '',
+          payload: { allow: true, scope: 'PERMISSION_SCOPE_ONCE', bypassReviewForDuration: true },
+        });
+      }
+
+      if (allowsScope('PERMISSION_SCOPE_CONVERSATION')) {
+        const convParts =
+          convDisplayPattern && persistType !== 'blocked'
+            ? splitPatternTemplate('是，并在此对话中始终允许“{pattern}”', convDisplayPattern)
+            : { labelPrefix: t('是，并在此对话中始终允许'), pattern: '', labelSuffix: '' };
+        options.push({
+          id: 'conversation',
+          kind: 'allow',
+          ...convParts,
+          payload: {
+            allow: true,
+            scope: 'PERMISSION_SCOPE_CONVERSATION',
+            ...(convGrantStr ? { persistGrants: { allow: [convGrantStr] } } : {}),
+          },
+        });
+      }
+
+      if (persistType !== 'blocked') {
+        const persistScopes = [];
+        if (hasFilter) {
+          for (const sc of ['PERMISSION_SCOPE_PROJECT', 'PERMISSION_SCOPE_WORKSPACE', 'PERMISSION_SCOPE_GLOBAL']) {
+            if (scopeFilter.includes(sc)) persistScopes.push(sc);
+          }
+        } else if (persistType === 'suggested' || Boolean(suggested)) {
+          persistScopes.push('PERMISSION_SCOPE_GLOBAL');
+        }
+
+        const scopeMeta = {
+          PERMISSION_SCOPE_PROJECT: {
+            id: 'project',
+            withPattern: '是，并在此项目中始终允许“{pattern}”',
+            plain: '是，并在此项目中始终允许',
+          },
+          PERMISSION_SCOPE_WORKSPACE: {
+            id: 'workspace',
+            withPattern: '是，并在此工作区中始终允许“{pattern}”',
+            plain: '是，并在此工作区中始终允许',
+          },
+          PERMISSION_SCOPE_GLOBAL: {
+            id: 'global',
+            withPattern: '是，并始终允许“{pattern}”',
+            plain: '是，并始终允许',
+          },
+        };
+
+        for (const sc of persistScopes) {
+          const meta = scopeMeta[sc];
+          if (!meta) continue;
+          const parts = persistDisplayPattern
+            ? splitPatternTemplate(meta.withPattern, persistDisplayPattern)
+            : { labelPrefix: t(meta.plain), pattern: '', labelSuffix: '' };
+          options.push({
+            id: meta.id,
+            kind: 'allow',
+            ...parts,
+            payload: {
+              allow: true,
+              scope: sc,
+              ...(persistGrantStr ? { persistGrants: { allow: [persistGrantStr] } } : {}),
+            },
+          });
+        }
+      }
+
+      options.push({
+        id: 'deny',
+        kind: 'deny',
+        labelPrefix: t('否'),
+        pattern: '',
+        labelSuffix: '',
+        hasInput: true,
+        placeholder: t('（告诉智能体接下来该做什么）'),
+        payload: { allow: false },
+      });
+    } else {
+      // Legacy RUN_COMMAND step without PermissionInteractionSpec
+      responseKind = 'permission';
+      options.push({
+        id: 'once',
+        kind: 'allow',
+        labelPrefix: t('是，仅允许这一次'),
+        pattern: '',
+        labelSuffix: '',
+        payload: { allow: true, scope: 'PERMISSION_SCOPE_ONCE' },
+      });
+      options.push({
+        id: 'deny',
+        kind: 'deny',
+        labelPrefix: t('否'),
+        pattern: '',
+        labelSuffix: '',
+        hasInput: true,
+        placeholder: t('（告诉智能体接下来该做什么）'),
+        payload: { allow: false },
+      });
+    }
+
+    const numberedOptions = options.map((opt, idx) => ({ ...opt, num: idx + 1 }));
+
+    return {
+      absIdx,
+      iconKind,
+      title,
+      reason,
+      codeText,
+      isCommand,
+      cwd,
+      isDirectory,
+      action,
+      responseKind,
+      absolutePathUri,
+      options: numberedOptions,
+    };
   }
 
   function getAskQuestionRequest(step) {
@@ -1242,6 +1618,7 @@
     extractPlannerContent,
     extractErrorStepInfo,
     buildStreamBlocks,
+    buildApprovalModel,
     computeLineDiff,
     extractFileChangeFromStep,
     isVisibleConversation,
@@ -1253,6 +1630,7 @@
     getFilePermissionRequest,
     getPermissionRequest,
     getAskQuestionRequest,
+    buildApprovalModel,
     stepSource,
     approvalKey,
     mergeWsStepsDelta,

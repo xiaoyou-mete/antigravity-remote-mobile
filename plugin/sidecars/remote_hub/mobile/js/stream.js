@@ -17,11 +17,61 @@
     getFilePermissionRequest,
     getPermissionRequest,
     getAskQuestionRequest,
+    buildApprovalModel,
     stepSource,
     approvalKey,
     mergeWsStepsDelta,
     buildStreamBlocks,
   } = AGLR.timeline;
+
+  function renderInlineReason(text, esc) {
+    const raw = String(text || '');
+    if (!raw) return '';
+    let out = '';
+    let last = 0;
+    const re = /`([^`\n]+)`/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) out += esc(raw.slice(last, m.index));
+      out += `<code class="appr-inline-code">${esc(m[1])}</code>`;
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) out += esc(raw.slice(last));
+    return out;
+  }
+
+  function highlightShellCommand(cmd, esc) {
+    const raw = String(cmd || '');
+    if (!raw) return '';
+    const tokenRe = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|&&|\|\||;;|[|;()]|\s+|[^\s|;()&"']+)/g;
+    let out = '';
+    let expectCmd = true;
+    let m;
+    while ((m = tokenRe.exec(raw)) !== null) {
+      const tok = m[0];
+      if (/^\s+$/.test(tok)) {
+        out += esc(tok);
+      } else if (tok === '&&' || tok === '||' || tok === '|' || tok === ';' || tok === ';;' || tok === '(') {
+        out += `<span class="hl-op">${esc(tok)}</span>`;
+        expectCmd = true;
+      } else if (tok === ')') {
+        out += `<span class="hl-op">${esc(tok)}</span>`;
+      } else if (tok[0] === '"' || tok[0] === "'") {
+        out += `<span class="hl-str">${esc(tok)}</span>`;
+        expectCmd = false;
+      } else if (expectCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        out += esc(tok);
+      } else if (expectCmd) {
+        out += `<span class="hl-kw">${esc(tok)}</span>`;
+        expectCmd = false;
+      } else if (/^-{1,2}[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tok)) {
+        out += `<span class="hl-flag">${esc(tok)}</span>`;
+      } else {
+        out += esc(tok);
+      }
+    }
+    return out;
+  }
 
   function createStreamController({ state, $, esc, renderMd, isConversationRunning, onRendered }) {
     const currentTrajId = () => state.activeSummary?.trajectoryId || state.activeId;
@@ -36,29 +86,134 @@
       return state.askDrafts.get(key);
     }
 
+    function ensureApprovalDraft(key, options) {
+      if (!state.approvalDrafts) state.approvalDrafts = new Map();
+      let d = state.approvalDrafts.get(key);
+      const list = Array.isArray(options) ? options : [];
+      const validIds = new Set(list.map((o) => o.id));
+      if (!d) {
+        d = { selectedId: list[0]?.id || 'once', denyText: '' };
+        state.approvalDrafts.set(key, d);
+      } else if (list.length && !validIds.has(d.selectedId)) {
+        d.selectedId = list[0].id;
+      }
+      return d;
+    }
+
+    function renderPermissionApprovalCard(step, absIdx) {
+      const model = buildApprovalModel(step, absIdx);
+      if (!model) return '';
+      const isWaiting = step.status === 'CORTEX_STEP_STATUS_WAITING';
+      const key = approvalKey(step, absIdx, currentTrajId());
+      const alreadyResponded = state.respondedKeys.has(key);
+      const activeWaiting = isWaiting && !alreadyResponded;
+      const draft = ensureApprovalDraft(key, model.options);
+
+      const iconSvg =
+        model.iconKind === 'terminal'
+          ? SVG_ICONS.terminal
+          : model.iconKind === 'globe'
+            ? SVG_ICONS.globe
+            : model.iconKind === 'file'
+              ? SVG_ICONS.file
+              : SVG_ICONS.lock;
+
+      let copyBtnHtml = '';
+      if (model.codeText) {
+        const copyKey = `copy-appr-${absIdx}`;
+        state.rawTextByKey.set(copyKey, model.codeText);
+        const copyTitle = model.isCommand ? t('复制命令') : t('复制内容');
+        copyBtnHtml = `<button type="button" class="mini-copy-btn appr-copy-btn" data-copy-raw="${esc(copyKey)}" title="${esc(copyTitle)}" aria-label="${esc(copyTitle)}">${SVG_ICONS.copy}</button>`;
+      }
+
+      const reasonHtml = model.reason
+        ? `<div class="appr-reason">${renderInlineReason(model.reason, esc)}</div>`
+        : '';
+
+      const codeHtml = model.codeText
+        ? `<div class="appr-code-box${model.isCommand ? ' is-cmd' : ''}">` +
+          `<pre class="appr-code-pre"><code>${
+            model.isCommand ? highlightShellCommand(model.codeText, esc) : esc(model.codeText)
+          }</code></pre>` +
+          `${model.isDirectory ? `<span class="appr-dir-tag">${esc(t('(目录)'))}</span>` : ''}` +
+          `</div>`
+        : '';
+
+      const cwdHtml = model.cwd ? `<div class="appr-cwd">cwd: ${esc(model.cwd)}</div>` : '';
+
+      const optionsHtml = activeWaiting
+        ? `<div class="appr-options" role="radiogroup" aria-label="${esc(model.title)}">${model.options
+            .map((opt) => {
+              const selected = draft.selectedId === opt.id;
+              if (opt.hasInput) {
+                return (
+                  `<div class="appr-opt appr-opt-deny${selected ? ' selected' : ''}" role="radio" aria-checked="${selected ? 'true' : 'false'}" data-appr-key="${esc(key)}" data-appr-opt="${esc(opt.id)}" data-abs-idx="${absIdx}">` +
+                  `<span class="appr-opt-num">${opt.num}</span>` +
+                  `<span class="appr-opt-deny-prefix">${esc(opt.labelPrefix)}</span>` +
+                  `<input type="text" class="appr-deny-input" value="${esc(draft.denyText || '')}" placeholder="${esc(opt.placeholder || '')}" data-appr-deny-input="${esc(key)}" data-appr-opt="${esc(opt.id)}" data-abs-idx="${absIdx}" autocomplete="off">` +
+                  `</div>`
+                );
+              }
+              return (
+                `<button type="button" class="appr-opt${selected ? ' selected' : ''}" role="radio" aria-checked="${selected ? 'true' : 'false'}" data-appr-key="${esc(key)}" data-appr-opt="${esc(opt.id)}" data-abs-idx="${absIdx}">` +
+                `<span class="appr-opt-num">${opt.num}</span>` +
+                `<span class="appr-opt-label">${esc(opt.labelPrefix)}${
+                  opt.pattern ? `<strong class="appr-opt-pattern">${esc(opt.pattern)}</strong>` : ''
+                }${esc(opt.labelSuffix)}</span>` +
+                `</button>`
+              );
+            })
+            .join('')}</div>`
+        : '';
+
+      const footerHtml = activeWaiting
+        ? `<div class="appr-footer">` +
+          `<button type="button" class="appr-skip-btn" data-appr-submit="skip" data-abs-idx="${absIdx}">${esc(t('跳过'))}</button>` +
+          `<button type="button" class="appr-submit-btn" data-appr-submit="submit" data-abs-idx="${absIdx}">` +
+          `<span>${esc(t('提交'))}</span>` +
+          `<span class="appr-submit-enter" aria-hidden="true">↵</span>` +
+          `</button>` +
+          `</div>`
+        : '';
+
+      return `
+        <div class="approval-card is-desktop-prompt ${activeWaiting ? 'waiting' : ''}" data-approval-waiting="${activeWaiting ? '1' : '0'}" data-appr-key="${esc(key)}">
+          <div class="appr-header">
+            <span class="appr-head-ic svg-ic">${iconSvg}${activeWaiting ? '<span class="appr-head-dot" aria-hidden="true"></span>' : ''}</span>
+            <div class="appr-title">${esc(model.title)}</div>
+            ${!activeWaiting ? `<span class="approval-badge">${esc(t('已处理'))}</span>` : ''}
+            ${copyBtnHtml}
+          </div>
+          ${reasonHtml}
+          ${codeHtml}
+          ${cwdHtml}
+          ${optionsHtml}
+          ${footerHtml}
+        </div>`;
+    }
+
     function renderCommandCard(step, absIdx, stitchedOutput) {
       const cmd = step.runCommand;
       if (!cmd) return '';
       const isWaiting = step.status === 'CORTEX_STEP_STATUS_WAITING';
       const key = approvalKey(step, absIdx, currentTrajId());
       const alreadyResponded = state.respondedKeys.has(key);
-      const command = isWaiting
-        ? cmd.proposedCommandLine || cmd.commandLine || cmd.command || ''
-        : cmd.commandLine || cmd.command || '';
+      if (isWaiting && !alreadyResponded) {
+        return renderPermissionApprovalCard(step, absIdx);
+      }
+
+      const command = cmd.commandLine || cmd.command || cmd.proposedCommandLine || '';
       const output = stitchedOutput || cmd.combinedOutput?.full || cmd.output || '';
       const exitCode = cmd.exitCode;
       const isRunningStep = ACTIVE_STEP_STATUSES.has(step.status || '');
       const expKey = `cmd-${absIdx}`;
-      const expanded = state.expandedKeys.has(expKey) || isWaiting;
+      const expanded = state.expandedKeys.has(expKey);
       const copyKey = `copy-cmd-${absIdx}`;
       state.rawTextByKey.set(copyKey, output ? `$ ${command}\n${output}` : command);
 
       let statusCls = '';
       let badgeHtml = '';
-      if (isWaiting && !alreadyResponded) {
-        statusCls = 'waiting';
-        badgeHtml = `<span class="approval-badge wait">${esc(t('等待审批'))}</span>`;
-      } else if (isRunningStep && exitCode === undefined) {
+      if (isRunningStep && exitCode === undefined) {
         statusCls = 'running';
         badgeHtml = `<span class="approval-badge run">${esc(t('运行中'))}</span>`;
       } else if (exitCode === 0) {
@@ -70,7 +225,7 @@
       }
 
       return `
-        <div class="approval-card cmd-card ${statusCls}" data-approval-waiting="${isWaiting && !alreadyResponded ? '1' : '0'}">
+        <div class="approval-card cmd-card ${statusCls}" data-approval-waiting="0">
           <div class="cmd-head-row">
             <button type="button" class="approval-head" data-toggle-key="${esc(expKey)}">
               <span class="approval-icon svg-ic">${SVG_ICONS.terminal}</span>
@@ -82,79 +237,15 @@
           </div>
           ${cmd.cwd ? `<div class="approval-sub">${esc(cmd.cwd)}</div>` : ''}
           ${output && expanded ? `<pre class="approval-output">${esc(output)}</pre>` : ''}
-          ${
-            isWaiting && !alreadyResponded
-              ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-cmd-action="0" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
-                  <button type="button" class="btn-approve" data-cmd-action="1" data-abs-idx="${absIdx}">${esc(t('批准执行'))}</button>
-                </div>`
-              : ''
-          }
         </div>`;
     }
 
-    function renderFilePermissionCard(step, absIdx, fpr) {
-      const isWaiting = step.status === 'CORTEX_STEP_STATUS_WAITING';
-      const key = approvalKey(step, absIdx, currentTrajId());
-      const alreadyResponded = state.respondedKeys.has(key);
-      const isGeneric = fpr.responseKind === 'permission';
-      const actionLabel =
-        fpr.action === 'write_file'
-          ? t('请求写入路径')
-          : fpr.action === 'read_file'
-            ? t('请求读取路径')
-            : t('请求访问路径');
-      const reason = (fpr.blockReason || '').replace('BLOCK_REASON_', '').replace(/_/g, ' ').toLowerCase();
-
-      return `
-        <div class="approval-card ${isWaiting && !alreadyResponded ? 'waiting' : ''}" data-approval-waiting="${isWaiting && !alreadyResponded ? '1' : '0'}">
-          <div class="approval-head static">
-            <span class="approval-icon svg-ic">${SVG_ICONS.lock}</span>
-            <span class="approval-title prose">${esc(actionLabel)}</span>
-            ${isWaiting && !alreadyResponded ? `<span class="approval-badge wait">${esc(t('等待审批'))}</span>` : `<span class="approval-badge">${esc(t('已处理'))}</span>`}
-          </div>
-          <div class="approval-sub">${esc(fpr.absolutePathUri || '')}${fpr.isDirectory ? ` ${esc(t('(目录)'))}` : ''}${reason ? ` · ${esc(reason)}` : ''}</div>
-          ${
-            isWaiting && !alreadyResponded
-              ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-file-perm="deny" data-generic="${isGeneric ? '1' : '0'}" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
-                  ${
-                    isGeneric
-                      ? `<button type="button" class="btn-approve" data-file-perm="allow" data-generic="1" data-abs-idx="${absIdx}">${esc(t('允许'))}</button>`
-                      : `<button type="button" class="btn-allow-soft" data-file-perm="once" data-generic="0" data-abs-idx="${absIdx}">${esc(t('仅本次'))}</button>
-                         <button type="button" class="btn-approve" data-file-perm="conv" data-generic="0" data-abs-idx="${absIdx}">${esc(t('本会话允许'))}</button>`
-                  }
-                </div>`
-              : ''
-          }
-        </div>`;
+    function renderFilePermissionCard(step, absIdx) {
+      return renderPermissionApprovalCard(step, absIdx);
     }
 
-    function renderGenericPermissionCard(step, absIdx, perm) {
-      const isWaiting = step.status === 'CORTEX_STEP_STATUS_WAITING';
-      const key = approvalKey(step, absIdx, currentTrajId());
-      const alreadyResponded = state.respondedKeys.has(key);
-      const action = perm.resource?.action || '';
-      const target = perm.resource?.target || step.metadata?.toolCall?.name || action || t('工具调用');
-      const desc = step.metadata?.toolSummary || perm.triggerSource?.detail || '';
-
-      return `
-        <div class="approval-card ${isWaiting && !alreadyResponded ? 'waiting' : ''}" data-approval-waiting="${isWaiting && !alreadyResponded ? '1' : '0'}">
-          <div class="approval-head static">
-            <span class="approval-icon svg-ic">${SVG_ICONS.lock}</span>
-            <span class="approval-title prose">${esc(action === 'read_url' ? t('请求访问网页') : t('请求工具权限'))}</span>
-            ${isWaiting && !alreadyResponded ? `<span class="approval-badge wait">${esc(t('等待审批'))}</span>` : `<span class="approval-badge">${esc(t('已处理'))}</span>`}
-          </div>
-          <div class="approval-sub">${esc(target)}${desc ? ` · ${esc(desc)}` : ''}</div>
-          ${
-            isWaiting && !alreadyResponded
-              ? `<div class="approval-actions">
-                  <button type="button" class="btn-deny" data-gen-perm="0" data-abs-idx="${absIdx}">${esc(t('拒绝'))}</button>
-                  <button type="button" class="btn-approve" data-gen-perm="1" data-abs-idx="${absIdx}">${esc(t('允许'))}</button>
-                </div>`
-              : ''
-          }
-        </div>`;
+    function renderGenericPermissionCard(step, absIdx) {
+      return renderPermissionApprovalCard(step, absIdx);
     }
 
     function renderAskQuestionCard(step, absIdx, ask) {
@@ -761,18 +852,21 @@
           const k = approvalKey(b.step, b.absIdx, trajId);
           const wait = b.step.status === 'CORTEX_STEP_STATUS_WAITING' && !state.respondedKeys.has(k);
           if (wait) hasWaitingApproval = true;
+          const apprSel = state.approvalDrafts?.get?.(k)?.selectedId || '';
+          const p = b.step.requestedInteraction?.permission;
           descriptors.push({
             key: b.key,
-            sig: `${b.step.status || ''}:${wait ? 1 : 0}:${b.fpr.absolutePathUri || ''}`,
+            sig: `${b.step.status || ''}:${wait ? 1 : 0}:${apprSel}:${b.fpr.absolutePathUri || ''}:${hashSig(p?.suggestedPersistPattern || '')}:${hashSig(p?.reason || '')}`,
             html: renderFilePermissionCard(b.step, b.absIdx, b.fpr),
           });
         } else if (b.kind === 'gen_perm') {
           const k = approvalKey(b.step, b.absIdx, trajId);
           const wait = b.step.status === 'CORTEX_STEP_STATUS_WAITING' && !state.respondedKeys.has(k);
           if (wait) hasWaitingApproval = true;
+          const apprSel = state.approvalDrafts?.get?.(k)?.selectedId || '';
           descriptors.push({
             key: b.key,
-            sig: `${b.step.status || ''}:${wait ? 1 : 0}:${b.perm.resource?.target || ''}`,
+            sig: `${b.step.status || ''}:${wait ? 1 : 0}:${apprSel}:${b.perm.resource?.target || ''}:${hashSig(b.perm.suggestedPersistPattern || '')}:${hashSig(b.perm.reason || '')}`,
             html: renderGenericPermissionCard(b.step, b.absIdx, b.perm),
           });
         } else if (b.kind === 'ask_question') {
@@ -825,9 +919,11 @@
           const wait = b.step.status === 'CORTEX_STEP_STATUS_WAITING' && !state.respondedKeys.has(k);
           if (wait) hasWaitingApproval = true;
           const exp = state.expandedKeys.has(`cmd-${b.absIdx}`);
+          const apprSel = wait ? state.approvalDrafts?.get?.(k)?.selectedId || '' : '';
+          const p = b.step.requestedInteraction?.permission;
           descriptors.push({
             key: b.key,
-            sig: `${b.step.status || ''}:${b.step.runCommand?.exitCode ?? ''}:${wait ? 1 : 0}:${exp ? 1 : 0}:${hashSig(b.stitchedOutput || b.step.runCommand?.combinedOutput?.full || b.step.runCommand?.output || '')}`,
+            sig: `${b.step.status || ''}:${b.step.runCommand?.exitCode ?? ''}:${wait ? 1 : 0}:${apprSel}:${exp ? 1 : 0}:${hashSig(p?.suggestedPersistPattern || '')}:${hashSig(p?.reason || '')}:${hashSig(b.stitchedOutput || b.step.runCommand?.combinedOutput?.full || b.step.runCommand?.output || '')}`,
             html: renderCommandCard(b.step, b.absIdx, b.stitchedOutput),
           });
         } else if (b.kind === 'file_changes') {
@@ -928,6 +1024,7 @@
 
     return {
       ensureAskDraft,
+      ensureApprovalDraft,
       renderStream,
       scheduleRenderStream,
     };
@@ -937,6 +1034,7 @@
     getFilePermissionRequest,
     getPermissionRequest,
     getAskQuestionRequest,
+    buildApprovalModel,
     stepSource,
     approvalKey,
     mergeWsStepsDelta,

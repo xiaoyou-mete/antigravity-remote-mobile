@@ -30,6 +30,7 @@
   const {
     getFilePermissionRequest,
     getAskQuestionRequest,
+    buildApprovalModel,
     stepSource,
     approvalKey,
     mergeWsStepsDelta,
@@ -408,6 +409,7 @@
     manualClosedKeys: new Set(),
     respondedKeys: new Set(),
     askDrafts: new Map(),
+    approvalDrafts: new Map(),
     rawTextByKey: new Map(),
     feedbackByKey: loadFeedbackMap(),
     seenById: loadSeenMap(),
@@ -1783,6 +1785,108 @@
     }
   }
 
+  function selectApprovalOptionInDom(cardEl, key, optId, { focusDenyInput = false } = {}) {
+    if (!key || !optId) return;
+    if (!state.approvalDrafts) state.approvalDrafts = new Map();
+    const prev = state.approvalDrafts.get(key) || { selectedId: optId, denyText: '' };
+    prev.selectedId = optId;
+    state.approvalDrafts.set(key, prev);
+
+    if (cardEl && typeof cardEl.querySelectorAll === 'function') {
+      const optEls = Array.from(cardEl.querySelectorAll('[data-appr-opt]') || []);
+      for (const el of optEls) {
+        if (el.tagName === 'INPUT') continue;
+        const isSel = el.dataset?.apprOpt === optId;
+        el.classList?.toggle?.('selected', isSel);
+        if (typeof el.setAttribute === 'function') {
+          el.setAttribute('aria-checked', isSel ? 'true' : 'false');
+        }
+      }
+      if (focusDenyInput) {
+        const denyInput = cardEl.querySelector?.('[data-appr-deny-input]');
+        denyInput?.focus?.();
+      }
+    } else {
+      streamCtrl.renderStream();
+    }
+  }
+
+  async function submitPermissionApproval(absIdx, submitAction = 'submit') {
+    const step = state.steps[absIdx - state.baseOffset];
+    if (!step) return;
+    const model = buildApprovalModel(step, absIdx);
+    if (!model) return;
+
+    const trajId = state.activeSummary?.trajectoryId || state.activeId;
+    const src = stepSource(step, absIdx, trajId);
+    const key = approvalKey(step, absIdx, trajId);
+    const draft = streamCtrl.ensureApprovalDraft(key, model.options);
+    const isSkip = submitAction === 'skip';
+    const chosen = isSkip
+      ? { id: 'skip', kind: 'deny', payload: { allow: false, scope: 0 } }
+      : model.options.find((o) => o.id === draft.selectedId) || model.options[0];
+    if (!chosen) return;
+
+    state.respondedKeys.add(key);
+    streamCtrl.renderStream();
+
+    try {
+      if (model.responseKind === 'filePermission') {
+        const allow = !isSkip && Boolean(chosen.payload?.allow);
+        const scope = allow ? Number(chosen.payload?.scope) || 1 : 0;
+        await api(`/api/conversations/${encodeURIComponent(state.activeId)}/file-permission`, {
+          method: 'POST',
+          body: JSON.stringify({
+            trajectoryId: src.trajectoryId,
+            stepIndex: src.stepIndex,
+            allow,
+            scope,
+            absolutePathUri: model.absolutePathUri,
+          }),
+        });
+      } else {
+        const allow = !isSkip && Boolean(chosen.payload?.allow);
+        const reqBody = {
+          trajectoryId: src.trajectoryId,
+          stepIndex: src.stepIndex,
+          approved: allow,
+          allow,
+        };
+        if (allow && chosen.payload?.scope) reqBody.scope = chosen.payload.scope;
+        if (allow && chosen.payload?.persistGrants) reqBody.persistGrants = chosen.payload.persistGrants;
+        if (allow && chosen.payload?.bypassReviewForDuration) reqBody.bypassReviewForDuration = true;
+        if (!allow && !isSkip && draft.denyText && draft.denyText.trim()) {
+          reqBody.userDenyInstruction = draft.denyText.trim();
+        }
+        await api(`/api/conversations/${encodeURIComponent(state.activeId)}/command-action`, {
+          method: 'POST',
+          body: JSON.stringify(reqBody),
+        });
+      }
+
+      state.approvalDrafts?.delete?.(key);
+      if (isSkip) {
+        showToast(t('已跳过审批'));
+      } else if (!chosen.payload?.allow) {
+        showToast(model.isCommand ? t('已拒绝命令') : t('已拒绝操作'));
+      } else if (chosen.id === 'conversation') {
+        showToast(t('已在此对话中始终允许'));
+      } else if (chosen.id === 'project') {
+        showToast(t('已在此项目中始终允许'));
+      } else if (chosen.id === 'workspace') {
+        showToast(t('已在此工作区中始终允许'));
+      } else if (chosen.id === 'global') {
+        showToast(t('已始终允许'));
+      } else {
+        showToast(model.isCommand ? t('已批准执行') : t('已允许文件访问'));
+      }
+    } catch (err) {
+      state.respondedKeys.delete(key);
+      streamCtrl.renderStream();
+      showToast(err.message || t('提交审批失败'));
+    }
+  }
+
   async function submitCommandAction(absIdx, approved) {
     const step = state.steps[absIdx - state.baseOffset];
     if (!step) return;
@@ -2156,12 +2260,43 @@
   });
 
   $('chat-stream')?.addEventListener('input', (e) => {
+    const denyInp = e.target.closest?.('[data-appr-deny-input]');
+    if (denyInp) {
+      const key = denyInp.dataset.apprDenyInput;
+      const optId = denyInp.dataset.apprOpt || 'deny';
+      if (!state.approvalDrafts) state.approvalDrafts = new Map();
+      const d = state.approvalDrafts.get(key) || { selectedId: optId, denyText: '' };
+      d.denyText = denyInp.value;
+      d.selectedId = optId;
+      state.approvalDrafts.set(key, d);
+      selectApprovalOptionInDom(denyInp.closest?.('.approval-card'), key, optId, { focusDenyInput: false });
+      return;
+    }
     const wi = e.target.closest('[data-ask-writein]');
     if (!wi) return;
     const key = wi.dataset.askWritein;
     const qi = Number(wi.dataset.qIdx);
     const d = state.askDrafts.get(key);
     if (d && d[qi]) d[qi].writeIn = wi.value;
+  });
+
+  $('chat-stream')?.addEventListener('focusin', (e) => {
+    const denyInp = e.target.closest?.('[data-appr-deny-input]');
+    if (!denyInp) return;
+    const key = denyInp.dataset.apprDenyInput;
+    const optId = denyInp.dataset.apprOpt || 'deny';
+    selectApprovalOptionInDom(denyInp.closest?.('.approval-card'), key, optId, { focusDenyInput: false });
+  });
+
+  $('chat-stream')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    const denyInp = e.target.closest?.('[data-appr-deny-input]');
+    if (!denyInp) return;
+    e.preventDefault();
+    const key = denyInp.dataset.apprDenyInput;
+    const optId = denyInp.dataset.apprOpt || 'deny';
+    selectApprovalOptionInDom(denyInp.closest?.('.approval-card'), key, optId, { focusDenyInput: false });
+    submitPermissionApproval(Number(denyInp.dataset.absIdx), 'submit');
   });
 
   function openLightbox(src) {
@@ -2217,6 +2352,21 @@
       if (state.expandedKeys.has(k)) state.expandedKeys.delete(k);
       else state.expandedKeys.add(k);
       streamCtrl.renderStream();
+      return;
+    }
+    const apprSub = e.target.closest('[data-appr-submit]');
+    if (apprSub) {
+      submitPermissionApproval(Number(apprSub.dataset.absIdx), apprSub.dataset.apprSubmit || 'submit');
+      return;
+    }
+    const apprOpt = e.target.closest('[data-appr-opt]');
+    if (apprOpt) {
+      const cardEl = apprOpt.closest?.('.approval-card');
+      const key = apprOpt.dataset.apprKey || cardEl?.dataset?.apprKey || '';
+      const optId = apprOpt.dataset.apprOpt;
+      const isInput = e.target?.tagName === 'INPUT';
+      const isDenyRow = apprOpt.classList?.contains?.('appr-opt-deny');
+      selectApprovalOptionInDom(cardEl, key, optId, { focusDenyInput: Boolean(isDenyRow && !isInput) });
       return;
     }
     const cmdBtn = e.target.closest('[data-cmd-action]');

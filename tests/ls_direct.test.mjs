@@ -603,6 +603,25 @@ export async function runLsDirectTests() {
         method: 'POST',
         body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 2, approved: true }),
       });
+      await apiJson(`/api/conversations/${cascadeId}/command-action`, {
+        method: 'POST',
+        body: JSON.stringify({
+          trajectoryId: 'traj-1',
+          stepIndex: 5,
+          approved: true,
+          scope: 'PERMISSION_SCOPE_GLOBAL',
+          persistGrants: { allow: ['command(rsync -a --delete /a/ /b/)'] },
+        }),
+      });
+      await apiJson(`/api/conversations/${cascadeId}/command-action`, {
+        method: 'POST',
+        body: JSON.stringify({
+          trajectoryId: 'traj-1',
+          stepIndex: 6,
+          approved: false,
+          userDenyInstruction: '请先只执行 diff 不要删除文件',
+        }),
+      });
       await apiJson(`/api/conversations/${cascadeId}/file-permission`, {
         method: 'POST',
         body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 3, allow: true, scope: 1, absolutePathUri: 'file:///tmp/a' }),
@@ -611,9 +630,26 @@ export async function runLsDirectTests() {
         method: 'POST',
         body: JSON.stringify({ trajectoryId: 'traj-1', stepIndex: 4, responses: [{ question: 'Q?', skipped: false }], cancelled: false }),
       });
-      const [command, filePerm, ask] = interactions();
+      const [command, commandPersist, commandDeny, filePerm, ask] = interactions();
       assert.equal(command.cascadeId, cascadeId);
       assert.deepEqual(command.interaction, { trajectoryId: 'traj-1', stepIndex: 2, permission: { allow: true } });
+      assert.deepEqual(commandPersist.interaction, {
+        trajectoryId: 'traj-1',
+        stepIndex: 5,
+        permission: {
+          allow: true,
+          scope: 'PERMISSION_SCOPE_GLOBAL',
+          persistGrants: { allow: ['command(rsync -a --delete /a/ /b/)'] },
+        },
+      });
+      assert.deepEqual(commandDeny.interaction, {
+        trajectoryId: 'traj-1',
+        stepIndex: 6,
+        permission: {
+          allow: false,
+          userDenyInstruction: '请先只执行 diff 不要删除文件',
+        },
+      });
       assert.deepEqual(filePerm.interaction, {
         trajectoryId: 'traj-1',
         stepIndex: 3,

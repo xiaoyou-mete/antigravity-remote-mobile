@@ -28,6 +28,68 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 10;
 const CONV_RE = /^\/api\/conversations\/([^/]+)(?:\/(.*))?$/;
 
+const PERMISSION_SCOPE_BY_NUM = {
+  0: 'PERMISSION_SCOPE_UNSPECIFIED',
+  1: 'PERMISSION_SCOPE_ONCE',
+  2: 'PERMISSION_SCOPE_CONVERSATION',
+  3: 'PERMISSION_SCOPE_WORKSPACE',
+  4: 'PERMISSION_SCOPE_GLOBAL',
+  5: 'PERMISSION_SCOPE_PROJECT',
+};
+
+const PERMISSION_SCOPE_TO_NUM = {
+  PERMISSION_SCOPE_UNSPECIFIED: 0,
+  PERMISSION_SCOPE_ONCE: 1,
+  PERMISSION_SCOPE_CONVERSATION: 2,
+  PERMISSION_SCOPE_WORKSPACE: 3,
+  PERMISSION_SCOPE_GLOBAL: 4,
+  PERMISSION_SCOPE_PROJECT: 5,
+};
+
+function normalizeInteractionScope(raw) {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0 && PERMISSION_SCOPE_BY_NUM[raw]) {
+    return PERMISSION_SCOPE_BY_NUM[raw];
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toUpperCase();
+    if (trimmed && trimmed !== 'PERMISSION_SCOPE_UNSPECIFIED' && Object.prototype.hasOwnProperty.call(PERMISSION_SCOPE_TO_NUM, trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+function normalizeFilePermissionScopeNum(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toUpperCase();
+    if (Object.prototype.hasOwnProperty.call(PERMISSION_SCOPE_TO_NUM, trimmed)) {
+      return PERMISSION_SCOPE_TO_NUM[trimmed];
+    }
+  }
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 && n <= 5 ? n : 0;
+}
+
+function sanitizePersistGrants(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const cleanList = (arr) =>
+    Array.isArray(arr)
+      ? arr
+          .filter((item) => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 4096))
+          .slice(0, 50)
+      : [];
+  const allow = cleanList(raw.allow);
+  const deny = cleanList(raw.deny);
+  const ask = cleanList(raw.ask);
+  if (!allow.length && !deny.length && !ask.length) return null;
+  return {
+    ...(allow.length ? { allow } : {}),
+    ...(deny.length ? { deny } : {}),
+    ...(ask.length ? { ask } : {}),
+  };
+}
+
 function trimQuotaSubObject(src) {
   if (!src || typeof src !== 'object') return undefined;
   const out = {};
@@ -478,7 +540,7 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
               stepIndex: Number(b.stepIndex),
               filePermission: {
                 allow: Boolean(b.allow),
-                scope: Number(b.scope) || 0,
+                scope: normalizeFilePermissionScopeNum(b.scope),
                 absolutePathUri: b.absolutePathUri,
               },
             })
@@ -488,13 +550,32 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
         if (rest === 'command-action' && method === 'POST') {
           const b = await body();
           requireFields(b, ['trajectoryId', 'stepIndex']);
+          const allow = typeof b.allow === 'boolean' ? b.allow : Boolean(b.approved);
+          const permission = { allow };
+          const scope = normalizeInteractionScope(b.scope);
+          if (scope) permission.scope = scope;
+          const persistGrants = sanitizePersistGrants(b.persistGrants);
+          if (persistGrants) permission.persistGrants = persistGrants;
+          if (!allow && typeof b.userDenyInstruction === 'string') {
+            const instr = b.userDenyInstruction.trim().slice(0, 4000);
+            if (instr) permission.userDenyInstruction = instr;
+          }
+          if (typeof b.editedTarget === 'string' && b.editedTarget.trim()) {
+            permission.editedTarget = b.editedTarget.trim();
+          }
+          if (typeof b.sandboxOverride === 'boolean') {
+            permission.sandboxOverride = b.sandboxOverride;
+          }
+          if (b.bypassReviewForDuration === true) {
+            permission.bypassReviewForDuration = true;
+          }
           return sendJson(
             res,
             200,
             await userInteraction(id, {
               trajectoryId: b.trajectoryId,
               stepIndex: Number(b.stepIndex),
-              permission: { allow: Boolean(b.approved) },
+              permission,
             })
           );
         }

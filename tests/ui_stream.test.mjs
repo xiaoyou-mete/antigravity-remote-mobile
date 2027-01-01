@@ -1132,6 +1132,7 @@ export async function runUiStreamTests() {
       },
       URLSearchParams,
       console,
+      URLSearchParams,
       setInterval: () => 0,
       clearInterval() {},
       setTimeout: () => 0,
@@ -2128,6 +2129,7 @@ export async function runUiStreamTests() {
       },
       URLSearchParams,
       console,
+      URLSearchParams,
       setInterval: () => 0,
       clearInterval() {},
       setTimeout: () => 0,
@@ -2329,6 +2331,7 @@ export async function runUiStreamTests() {
         return respond({ ok: true });
       },
       console,
+      URLSearchParams,
       setInterval: () => 0,
       clearInterval() {},
       setTimeout: () => 0,
@@ -2402,5 +2405,348 @@ export async function runUiStreamTests() {
       },
     });
     assert.equal(wsTriggerLabel.textContent, 'antigravity-remote-mobile');
+  });
+
+  await test('Desktop-parity approval cards render numbered options, persist grants, deny instruction & scope filters', async () => {
+    const fetchCalls = [];
+    const byId = new Map();
+    const makeEl = (id = '') => {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const el = {
+        id,
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        scrollTop: 0,
+        scrollHeight: 100,
+        clientHeight: 100,
+        style: {},
+        dataset: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c);
+              else classes.add(c);
+            } else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains: (c) => classes.has(c),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        dispatch: (ev, payload = {}) => {
+          for (const fn of listeners.get(ev) || []) fn(payload);
+        },
+        focus() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+
+    const convList = makeEl('conv-list');
+    const chatStream = makeEl('chat-stream');
+    makeEl('view-app');
+    makeEl('draft-canvas');
+    makeEl('btn-send');
+    makeEl('btn-composer-stop');
+
+    const cmdApprovalStep = {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: {
+        sourceTrajectoryStepInfo: { trajectoryId: 'traj-appr', stepIndex: 1 },
+      },
+      runCommand: {
+        proposedCommandLine:
+          'rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/ && diff -rq /Volumes/src /Users/apple/.codex/cache',
+        cwd: '/Volumes/src',
+      },
+      requestedInteraction: {
+        permission: {
+          resource: {
+            action: 'command',
+            target:
+              'rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/ && diff -rq /Volumes/src /Users/apple/.codex/cache',
+          },
+          actionDescription: 'overwrite Codex plugin cache from built plugin',
+          reason:
+            '`rsync -a --delete` overwrites and deletes pre-existing files in `/Users/apple/.codex/cache/` outside the workspace.',
+          persistSuggestionType: 'PERSIST_SUGGESTION_TYPE_SUGGESTED',
+          suggestedPersistPattern: 'rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/',
+          persistMatchesConversation: true,
+        },
+      },
+    };
+
+    const storage = new Map();
+    const sandbox = {
+      window: null,
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener() {},
+      document: {
+        documentElement: { setAttribute() {}, dataset: {} },
+        body: { classList: { add() {}, remove() {}, toggle() {} } },
+        hidden: false,
+        visibilityState: 'visible',
+        getElementById: (id) => byId.get(id) || makeEl(id),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      crypto: { randomUUID: () => 'opt-appr-1' },
+      WebSocket: class FakeWS {
+        addEventListener() {}
+        send() {}
+        close() {}
+      },
+      EventSource: undefined,
+      fetch: async (url, opts = {}) => {
+        const method = (opts.method || 'GET').toUpperCase();
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        fetchCalls.push({ url, method, body });
+        const respond = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj), json: async () => obj });
+        if (url === '/api/conversations') {
+          return respond({
+            trajectorySummaries: {
+              'conv-appr': {
+                trajectoryId: 'traj-appr',
+                summary: 'Approval Test',
+                status: 'CASCADE_RUN_STATUS_RUNNING',
+                waitingForUser: true,
+                stepCount: 2,
+                lastModifiedTime: '2026-01-01T00:00:00Z',
+              },
+            },
+          });
+        }
+        if (url.includes('/api/conversations/conv-appr/steps')) {
+          return respond({
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'sync plugin' }] } },
+              cmdApprovalStep,
+            ],
+            offset: 0,
+            totalStepCount: 2,
+          });
+        }
+        if (url.includes('/permission')) return respond({ permissionMode: 'review', effectivePermissionMode: 'review' });
+        return respond({ ok: true, clientModelConfigs: [], workspaceInfos: [] });
+      },
+      console,
+      URLSearchParams,
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', pathname: '/', search: '', hash: '', replace() {} },
+    };
+    sandbox.window = sandbox;
+
+    for (const rel of [
+      '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
+    ]) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+    };
+    await flush();
+
+    // 1. Verify pure buildApprovalModel across Desktop spec variations
+    const { buildApprovalModel } = sandbox.__AGLR_STREAM_UTILS;
+    const plain = (v) => JSON.parse(JSON.stringify(v));
+
+    const fullModel = buildApprovalModel(cmdApprovalStep, 1);
+    assert.equal(fullModel.title, '允许 overwrite Codex plugin cache from built plugin?');
+    assert.equal(fullModel.iconKind, 'terminal');
+    assert.equal(fullModel.options.length, 4);
+    assert.deepEqual(
+      plain(fullModel.options.map((o) => [o.num, o.id])),
+      [
+        [1, 'once'],
+        [2, 'conversation'],
+        [3, 'global'],
+        [4, 'deny'],
+      ]
+    );
+    assert.equal(fullModel.options[0].labelPrefix, '是，仅允许这一次');
+    assert.equal(fullModel.options[1].pattern, 'rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/');
+    assert.deepEqual(plain(fullModel.options[2].payload), {
+      allow: true,
+      scope: 'PERMISSION_SCOPE_GLOBAL',
+      persistGrants: { allow: ['command(rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/)'] },
+    });
+    assert.equal(fullModel.options[3].hasInput, true);
+
+    // 1b. approvalScopeFilter restricts options (e.g. ONCE + PROJECT only, with onceCoversTask & reviewBypassLabel)
+    const filteredModel = buildApprovalModel(
+      {
+        type: 'CORTEX_STEP_TYPE_GENERIC',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        requestedInteraction: {
+          permission: {
+            resource: { action: 'write_file', target: '/outside/file.txt' },
+            actionDescription: 'write outside file',
+            persistSuggestionType: 'PERSIST_SUGGESTION_TYPE_SUGGESTED',
+            suggestedPersistPattern: '/outside',
+            approvalScopeFilter: ['PERMISSION_SCOPE_ONCE', 'PERMISSION_SCOPE_PROJECT'],
+            onceCoversTask: true,
+            reviewBypassLabel: '是，并在接下来 15 分钟内跳过审查',
+          },
+        },
+      },
+      2
+    );
+    assert.deepEqual(
+      plain(filteredModel.options.map((o) => o.id)),
+      ['once', 'bypass', 'project', 'deny']
+    );
+    assert.equal(filteredModel.options[0].labelPrefix, '是，仅允许本次任务');
+    assert.equal(filteredModel.options[1].payload.bypassReviewForDuration, true);
+    assert.equal(filteredModel.options[2].payload.scope, 'PERMISSION_SCOPE_PROJECT');
+    assert.deepEqual(plain(filteredModel.options[2].payload.persistGrants), { allow: ['write_file(/outside)'] });
+
+    // 1c. PERSIST_SUGGESTION_TYPE_BLOCKED suppresses permanent always-allow option
+    const blockedModel = buildApprovalModel(
+      {
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        runCommand: { proposedCommandLine: 'sudo rm -rf /' },
+        requestedInteraction: {
+          permission: {
+            resource: { action: 'command', target: 'sudo rm -rf /' },
+            persistSuggestionType: 'PERSIST_SUGGESTION_TYPE_BLOCKED',
+            approvalScopeFilter: ['PERMISSION_SCOPE_ONCE'],
+          },
+        },
+      },
+      3
+    );
+    assert.deepEqual(
+      plain(blockedModel.options.map((o) => o.id)),
+      ['once', 'deny']
+    );
+
+    // 2. Open conversation -> renders Desktop-parity approval card with 4 options + Skip + Submit
+    convList.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-appr' } } : null) },
+    });
+    await flush();
+
+    assert.ok(chatStream.innerHTML.includes('is-desktop-prompt'));
+    assert.ok(chatStream.innerHTML.includes('允许 overwrite Codex plugin cache from built plugin?'));
+    assert.ok(chatStream.innerHTML.includes('appr-inline-code'));
+    assert.ok(chatStream.innerHTML.includes('是，仅允许这一次'));
+    assert.ok(chatStream.innerHTML.includes('是，并在此对话中始终允许'));
+    assert.ok(chatStream.innerHTML.includes('是，并始终允许'));
+    assert.ok(chatStream.innerHTML.includes('告诉智能体接下来该做什么'));
+    assert.ok(chatStream.innerHTML.includes('data-appr-submit="skip"'));
+    assert.ok(chatStream.innerHTML.includes('data-appr-submit="submit"'));
+
+    // 3. Select option 3 ("global") and click Submit -> POST /command-action sends scope + persistGrants
+    chatStream.dispatch('click', {
+      target: {
+        closest: (sel) =>
+          sel === '[data-appr-opt]'
+            ? { dataset: { apprKey: 'traj-appr:1', apprOpt: 'global', absIdx: '1' }, closest: () => null }
+            : null,
+      },
+    });
+    chatStream.dispatch('click', {
+      target: {
+        closest: (sel) =>
+          sel === '[data-appr-submit]' ? { dataset: { apprSubmit: 'submit', absIdx: '1' } } : null,
+      },
+    });
+    await flush();
+
+    const submitCall = fetchCalls.find((c) => c.url === '/api/conversations/conv-appr/command-action');
+    assert.ok(submitCall, 'should POST to /command-action');
+    assert.deepEqual(plain(submitCall.body), {
+      trajectoryId: 'traj-appr',
+      stepIndex: 1,
+      approved: true,
+      allow: true,
+      scope: 'PERMISSION_SCOPE_GLOBAL',
+      persistGrants: { allow: ['command(rsync -a --delete /Volumes/src/ /Users/apple/.codex/cache/)'] },
+    });
+
+    // 3b. Typing in deny instruction input and pressing Enter sends userDenyInstruction
+    chatStream.dispatch('input', {
+      target: {
+        closest: (sel) =>
+          sel === '[data-appr-deny-input]'
+            ? {
+                value: '请先执行 dry-run 检查差异',
+                dataset: { apprDenyInput: 'traj-appr:1', apprOpt: 'deny', absIdx: '1' },
+                closest: () => null,
+              }
+            : null,
+      },
+    });
+    chatStream.dispatch('keydown', {
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      preventDefault() {},
+      target: {
+        closest: (sel) =>
+          sel === '[data-appr-deny-input]'
+            ? {
+                value: '请先执行 dry-run 检查差异',
+                dataset: { apprDenyInput: 'traj-appr:1', apprOpt: 'deny', absIdx: '1' },
+                closest: () => null,
+              }
+            : null,
+      },
+    });
+    await flush();
+
+    const denyCalls = fetchCalls.filter((c) => c.url === '/api/conversations/conv-appr/command-action');
+    assert.equal(denyCalls.length, 2);
+    assert.deepEqual(plain(denyCalls[1].body), {
+      trajectoryId: 'traj-appr',
+      stepIndex: 1,
+      approved: false,
+      allow: false,
+      userDenyInstruction: '请先执行 dry-run 检查差异',
+    });
+
+    // 4. Verify English i18n renders translated Desktop labels
+    sandbox.AGLR.i18n.setLang('en', { manual: false });
+    const enModel = buildApprovalModel(cmdApprovalStep, 1);
+    assert.equal(enModel.title, 'Allow overwrite Codex plugin cache from built plugin?');
+    assert.equal(enModel.options[0].labelPrefix, 'Yes, allow once');
+    assert.equal(enModel.options[1].labelPrefix, 'Yes, and always allow "');
+    assert.equal(enModel.options[1].labelSuffix, '" in this conversation');
+    assert.equal(enModel.options[2].labelPrefix, 'Yes, and always allow "');
+    assert.equal(enModel.options[3].labelPrefix, 'No');
+    assert.equal(enModel.options[3].placeholder, '(tell the agent what to do next)');
   });
 }
