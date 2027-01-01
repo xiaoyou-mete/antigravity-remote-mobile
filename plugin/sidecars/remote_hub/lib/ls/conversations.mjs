@@ -915,6 +915,9 @@ export function createConversationHandlers({
         stepCount = sc.count;
         const tailSize = Math.min(parseInt(query.get('tail'), 10) || 100, MAX_STEPS_LIMIT);
         resolvedOffset = Math.max(0, stepCount - tailSize);
+      } else {
+        resolvedOffset = 0;
+        if (sc.instance) stepCount = 0;
       }
     }
 

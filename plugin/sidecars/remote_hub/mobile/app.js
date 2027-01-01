@@ -1270,7 +1270,7 @@
     state.wsStatusKnown = false;
   }
 
-  async function openConversation(cascadeId, { scrollToApproval = false } = {}) {
+  async function openConversation(cascadeId, { scrollToApproval = false, forceTail = false } = {}) {
     saveCurrentComposerDraft();
     state.gen += 1;
     const gen = state.gen;
@@ -1329,7 +1329,7 @@
     reportPresence();
 
     try {
-      const total = state.activeSummary?.stepCount || 0;
+      const total = forceTail ? 0 : state.activeSummary?.stepCount || 0;
       const startOffset = total > 0 ? Math.max(0, total - PAGE_SIZE) : 0;
       const qs = new URLSearchParams({ offset: String(startOffset) });
       if (total === 0) qs.set('tail', String(PAGE_SIZE));
@@ -1342,6 +1342,11 @@
       state.baseOffset = offset;
       state.endOffset = offset + fetched.length;
       state.hasMore = offset > 0;
+      if (typeof res.stepCount === 'number') {
+        if (state.activeSummary) state.activeSummary.stepCount = res.stepCount;
+        const convEntry = state.conversations.find((c) => c.id === cascadeId);
+        if (convEntry?.summary) convEntry.summary.stepCount = res.stepCount;
+      }
       if (!state.modelByConv.has(cascadeId) && !state.modelDirtyByConv.has(cascadeId)) {
         const stepModel = extractModelFromSteps(fetched);
         if (stepModel) applyServerConversationModel(cascadeId, stepModel);
@@ -1719,7 +1724,7 @@
       return;
     }
 
-    const targetStep = Math.max(0, absIdx - 1);
+    const targetStep = absIdx - 1;
     let previewFiles = [];
     try {
       const preview = await api(`/api/conversations/${encodeURIComponent(activeId)}/revert-preview`, {
@@ -1762,7 +1767,7 @@
         method: 'POST',
         body: JSON.stringify({ stepIndex: targetStep }),
       });
-      await openConversation(activeId);
+      await openConversation(activeId, { forceTail: true });
       if (!state.sseConnected) loadConversations({ silent: true });
       if (draftText) {
         const input = $('composer-input');
@@ -2341,8 +2346,13 @@
       const det = summaryEl.parentElement;
       const dKey = det?.dataset?.detailKey;
       if (dKey) {
-        if (!det.open) state.expandedKeys.add(dKey);
-        else state.expandedKeys.delete(dKey);
+        if (!det.open) {
+          state.expandedKeys.add(dKey);
+          state.manualClosedKeys.delete(dKey);
+        } else {
+          state.expandedKeys.delete(dKey);
+          state.manualClosedKeys.add(dKey);
+        }
       }
       return;
     }

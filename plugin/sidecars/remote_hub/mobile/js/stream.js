@@ -375,10 +375,21 @@
         </details>`;
     }
 
-    function renderWorkChecklistItem(turnKey, steps) {
+    function isChecklistOpen(turnKey, isActive) {
       const chkKey = `gchk-${turnKey}`;
-      const isOpen = state.expandedKeys.has(chkKey);
+      if (state.expandedKeys.has(chkKey)) return true;
+      if (state.manualClosedKeys?.has?.(chkKey)) return false;
+      return Boolean(isActive);
+    }
+
+    function renderChecklistBlock(block) {
+      const chkKey = `gchk-${block.turnKey}`;
+      const isOpen = isChecklistOpen(block.turnKey, block.isActive);
+      const steps = Array.isArray(block.steps) ? block.steps : [];
       const doneCnt = steps.filter((s) => s.status === 'done').length;
+      const totalCnt = steps.length;
+      const allDone = totalCnt > 0 && doneCnt === totalCnt;
+      const inProg = steps.find((s) => s.status === 'in_progress');
       const rows = steps
         .map((s) => {
           const st = s.status;
@@ -388,15 +399,22 @@
         })
         .join('');
 
+      const progressRingCls = allDone ? ' done' : inProg ? ' active' : '';
+      const badgeCls = allDone ? ' ok' : block.isActive ? ' run' : '';
+      const currentHtml = inProg ? `<span class="checklist-card-current">${esc(inProg.title)}</span>` : '';
+
       return `
-        <details class="step-chk-details" data-detail-key="${esc(chkKey)}"${isOpen ? ' open' : ''}>
-          <summary class="step-timeline-item clickable">
-            <span class="step-row-ic">${SVG_ICONS.spark}</span>
-            <span class="step-row-verb">${esc(t('执行计划'))}</span>
-            <span class="step-mini-badge">${doneCnt}/${steps.length}</span>
+        <details class="checklist-card${block.isActive ? ' is-active' : ''}${allDone ? ' is-done' : ''}" data-detail-key="${esc(chkKey)}"${isOpen ? ' open' : ''}>
+          <summary class="checklist-card-head">
+            <span class="checklist-card-left">
+              <span class="step-ring-ic${progressRingCls}" aria-hidden="true">${allDone ? '✓' : ''}</span>
+              <span class="checklist-card-title">${esc(t('执行计划'))}</span>
+              <span class="step-mini-badge${badgeCls}">${doneCnt}/${totalCnt}</span>
+              ${currentHtml}
+            </span>
             <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
           </summary>
-          <div class="step-chk-body">${rows}</div>
+          <div class="checklist-card-body">${rows}</div>
         </details>`;
     }
 
@@ -404,7 +422,7 @@
       const grpKey = block.key;
       const isOpen = state.expandedKeys.has(grpKey);
 
-      if (block.items.length === 1 && block.items[0].kind === 'thought' && !block.checklistSteps.length) {
+      if (block.items.length === 1 && block.items[0].kind === 'thought') {
         return `
           <details class="thought-disclosure${block.isActive ? ' is-active' : ''}" data-detail-key="${esc(grpKey)}"${isOpen ? ' open' : ''}>
             <summary class="thought-summary">
@@ -417,9 +435,6 @@
       }
 
       const parts = [];
-      if (block.checklistSteps.length) {
-        parts.push(renderWorkChecklistItem(block.turnKey, block.checklistSteps));
-      }
 
       for (const it of block.items) {
         if (it.kind === 'thought') {
@@ -497,19 +512,12 @@
         }
       }
 
-      const chkTotal = block.checklistSteps.length;
-      const chkDone = chkTotal ? block.checklistSteps.filter((s) => s.status === 'done').length : 0;
-      const progressHtml = chkTotal
-        ? `<span class="step-group-progress"><span class="step-ring-ic${chkDone === chkTotal ? ' done' : ''}" aria-hidden="true"></span><span>${chkDone}/${chkTotal} steps</span></span>`
-        : '';
-
       return `
         <details class="step-group${block.isActive ? ' is-active' : ''}" data-detail-key="${esc(grpKey)}"${isOpen ? ' open' : ''}>
           <summary class="step-group-summary">
             <span class="step-group-title">${esc(block.primary)}</span>
             ${block.badge ? `<span class="step-group-badge">${esc(block.badge)}</span>` : ''}
             <span class="card-chevron sm">${SVG_ICONS.chevron}</span>
-            ${progressHtml}
           </summary>
           <div class="step-group-body">${parts.join('')}</div>
         </details>`;
@@ -895,6 +903,14 @@
             html: renderAssistantBlock(b),
             assistantData: b,
           });
+        } else if (b.kind === 'checklist') {
+          const isOpen = isChecklistOpen(b.turnKey, b.isActive);
+          const chkSig = (b.steps || []).map((s) => `${s.status}:${s.title}`).join('|');
+          descriptors.push({
+            key: b.key,
+            sig: `${hashSig(chkSig)}:${b.isActive ? 1 : 0}:${isOpen ? 1 : 0}`,
+            html: renderChecklistBlock(b),
+          });
         } else if (b.kind === 'work_group') {
           const itemsSig = b.items
             .map(
@@ -902,10 +918,9 @@
                 `${it.kind}:${it.absIdx}:${it.verb || ''}:${it.primary || it.command || it.fileName || it.text || ''}:${it.exitCode ?? ''}:${it.isRunning ? 1 : 0}:${(it.output || it.thinking || it.body || it.detail || '').length}`
             )
             .join('|');
-          const chkSig = b.checklistSteps.map((s) => `${s.status}:${s.title}`).join('|');
           descriptors.push({
             key: b.key,
-            sig: `${hashSig(itemsSig)}:${hashSig(chkSig)}:${b.primary}:${b.badge}:${b.isActive ? 1 : 0}`,
+            sig: `${hashSig(itemsSig)}:${b.primary}:${b.badge}:${b.isActive ? 1 : 0}`,
             html: renderWorkGroupBlock(b),
           });
         } else if (b.kind === 'browser_notice') {

@@ -734,9 +734,9 @@
   function summarizeWorkGroupTitle(turn, isActive) {
     const items = turn.workItems;
     const chk = turn.checklistSteps;
-    const stepCount = items.length + (chk.length ? 1 : 0);
+    const stepCount = items.length;
 
-    if (items.length === 1 && items[0].kind === 'thought' && !chk.length) {
+    if (items.length === 1 && items[0].kind === 'thought') {
       const d = items[0].duration;
       if (isActive && !turn.hasVisibleBody) {
         return { primary: t('正在思考…'), badge: d || '' };
@@ -1548,7 +1548,20 @@
 
       if (turn.userBlock) blocks.push(turn.userBlock);
 
-      if (turn.workItems.length > 0 || turn.checklistSteps.length > 0) {
+      if (turn.checklistSteps.length > 0) {
+        const doneCount = turn.checklistSteps.filter((s) => s.status === 'done').length;
+        blocks.push({
+          kind: 'checklist',
+          key: `chk-${turn.turnKey}`,
+          turnKey: turn.turnKey,
+          steps: turn.checklistSteps,
+          doneCount,
+          totalCount: turn.checklistSteps.length,
+          isActive: isActiveTurn,
+        });
+      }
+
+      if (turn.workItems.length > 0) {
         const isWorkGroupActive = Boolean(isActiveTurn && !(turnActiveSubagent && turn.hasVisibleBody));
         const titleInfo = summarizeWorkGroupTitle(turn, isWorkGroupActive);
         blocks.push({
@@ -1559,7 +1572,6 @@
           badge: titleInfo.badge,
           focus: turn.focus,
           isActive: isWorkGroupActive,
-          checklistSteps: turn.checklistSteps,
           items: turn.workItems,
         });
       }

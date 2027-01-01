@@ -173,10 +173,15 @@ export async function runUiStreamTests() {
     // While the turn is still running, bottom file_changes stays hidden until completion
     assert.deepEqual(
       Array.from(midBuilt.blocks, (b) => b.kind),
-      ['user', 'work_group', 'assistant']
+      ['user', 'checklist', 'work_group', 'assistant']
     );
+    const midChk = midBuilt.blocks.find((b) => b.kind === 'checklist');
+    assert.equal(midChk.doneCount, 1);
+    assert.equal(midChk.totalCount, 2);
+    assert.equal(midChk.isActive, true);
     const midWork = midBuilt.blocks.find((b) => b.kind === 'work_group');
     assert.equal(midWork.primary, 'Inspecting streaming renderer');
+    assert.equal('checklistSteps' in midWork, false);
     const foldedCmd = midWork.items.find((it) => it.kind === 'command');
     assert.equal(foldedCmd.command, 'npm test');
     assert.equal(foldedCmd.output, 'PASS 1/2\n');
@@ -191,7 +196,7 @@ export async function runUiStreamTests() {
     const waitBuilt = buildStreamBlocks(withWaitingCmd, 10, { running: true, respondedKeys: new Set() });
     assert.deepEqual(
       Array.from(waitBuilt.blocks, (b) => b.kind),
-      ['user', 'work_group', 'assistant', 'command']
+      ['user', 'checklist', 'work_group', 'assistant', 'command']
     );
 
     const completedSteps = turnSteps.concat([
@@ -205,16 +210,16 @@ export async function runUiStreamTests() {
     const doneBuilt = buildStreamBlocks(completedSteps, 10, { running: false, respondedKeys: new Set() });
     assert.deepEqual(
       Array.from(doneBuilt.blocks, (b) => b.kind),
-      ['user', 'work_group', 'assistant', 'file_changes']
+      ['user', 'checklist', 'work_group', 'assistant', 'file_changes']
     );
-    const doneWork = doneBuilt.blocks[1];
+    const doneWork = doneBuilt.blocks[2];
     assert.ok(doneWork.primary.includes('已思考并执行'));
     assert.equal(doneWork.badge, '18s');
     assert.ok(doneWork.items.some((it) => it.kind === 'note' && it.body.includes('已完成第一步')));
-    assert.equal(doneBuilt.blocks[2].body, '已完成优化，效果与桌面端一致。');
-    assert.equal(doneBuilt.blocks[2].isStreaming, false);
+    assert.equal(doneBuilt.blocks[3].body, '已完成优化，效果与桌面端一致。');
+    assert.equal(doneBuilt.blocks[3].isStreaming, false);
 
-    const fileCard = doneBuilt.blocks[3];
+    const fileCard = doneBuilt.blocks[4];
     assert.equal(fileCard.files.length, 2);
     assert.equal(fileCard.files[0].fileName, 'app.js');
     assert.equal(fileCard.files[0].adds, 2);
@@ -954,8 +959,56 @@ export async function runUiStreamTests() {
     const revertCall = fetchCalls.find((c) => c.url === '/api/conversations/conv-main/revert');
     assert.equal(revertCall?.body?.stepIndex, 1);
     assert.equal(composerInput.value, '第二条需要撤回的消息');
+    assert.ok(
+      fetchCalls
+        .filter((c) => c.url.startsWith('/api/conversations/conv-main/steps'))
+        .at(-1)
+        ?.url.includes('tail=')
+    );
 
-    // 3. Fork from assistant step 1 -> confirm dialog -> opens forked conversation
+    // 3. Undo the FIRST user message at step 0 -> sends stepIndex: -1, clears all messages & restores draft text
+    chatStream.dispatch('click', {
+      target: {
+        closest: (sel) =>
+          sel === '[data-undo-step]'
+            ? { disabled: false, dataset: { undoStep: '0', undoCopyKey: 'copy-user-0' } }
+            : null,
+      },
+    });
+    await flush();
+    assert.equal(confirmDialog.classList.contains('hidden'), false);
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/conversations/conv-main/revert-preview').at(-1)?.body?.stepIndex,
+      -1
+    );
+
+    confirmDialog.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-confirm-action]' ? { dataset: { confirmAction: 'confirm' } } : null) },
+    });
+    await flush();
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/conversations/conv-main/revert').at(-1)?.body?.stepIndex,
+      -1
+    );
+    assert.equal(currentSteps.length, 0);
+    assert.equal(chatStream.innerHTML.includes('第一条提问'), false);
+    assert.equal(composerInput.value, '第一条提问');
+
+    // Restore steps for fork test below
+    currentSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '第一条提问' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { modifiedResponse: '第一条回复', messageId: 'msg-1' },
+      },
+    ];
+    convList.dispatch('click', {
+      target: { closest: (sel) => (sel === '[data-conv-id]' ? { dataset: { convId: 'conv-main' } } : null) },
+    });
+    await flush();
+
+    // 4. Fork from assistant step 1 -> confirm dialog -> opens forked conversation
     chatStream.dispatch('click', {
       target: { closest: (sel) => (sel === '[data-fork-step]' ? { dataset: { forkStep: '1' } } : null) },
     });
@@ -2748,5 +2801,116 @@ export async function runUiStreamTests() {
     assert.equal(enModel.options[2].labelPrefix, 'Yes, and always allow "');
     assert.equal(enModel.options[3].labelPrefix, 'No');
     assert.equal(enModel.options[3].placeholder, '(tell the agent what to do next)');
+  });
+
+  await test('Standalone checklist card renders outside work_group and toggles independently of thinking/activity group', () => {
+    const sandbox = loadFrontendInVm();
+    const { buildStreamBlocks } = sandbox.window.__AGLR_STREAM_UTILS;
+
+    const checklistOnlySteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '制定执行计划' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: {
+          toolCalls: [
+            {
+              name: 'update_steps',
+              argumentsJson: JSON.stringify({
+                steps: [
+                  { title: '调研桌面端', status: 'done' },
+                  { title: '调整移动端渲染', status: 'in_progress' },
+                ],
+              }),
+            },
+          ],
+        },
+      },
+    ];
+
+    // Checklist without workItems does NOT create a fake empty work_group
+    const onlyBuilt = buildStreamBlocks(checklistOnlySteps, 0, { running: true, respondedKeys: new Set() });
+    assert.deepEqual(
+      Array.from(onlyBuilt.blocks, (b) => b.kind),
+      ['user', 'checklist']
+    );
+
+    // Checklist alongside a single thought keeps the single thought disclosure intact
+    const withThoughtSteps = checklistOnlySteps.concat([
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        plannerResponse: { thinking: '先检查组件结构', thinkingDuration: '2.1s' },
+      },
+    ]);
+    const thoughtBuilt = buildStreamBlocks(withThoughtSteps, 0, { running: false, respondedKeys: new Set() });
+    assert.deepEqual(
+      Array.from(thoughtBuilt.blocks, (b) => b.kind),
+      ['user', 'checklist', 'work_group']
+    );
+
+    const chatStream = { innerHTML: '', scrollTop: 0, scrollHeight: 0 };
+    const state = {
+      activeId: 'conv-chk',
+      activeSummary: { trajectoryId: 'traj-chk', status: 'CASCADE_RUN_STATUS_RUNNING' },
+      steps: withThoughtSteps.concat([
+        {
+          type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          runCommand: { commandLine: 'npm test', exitCode: 0 },
+        },
+      ]),
+      baseOffset: 0,
+      hasMore: false,
+      loadingOlder: false,
+      optimisticMsgs: [],
+      expandedKeys: new Set(),
+      manualClosedKeys: new Set(),
+      askDrafts: new Map(),
+      rawTextByKey: new Map(),
+      feedbackByKey: new Map(),
+      wsConnected: true,
+      wsStatusKnown: true,
+      wsRunning: true,
+      wsActiveSubagents: [],
+      stickBottom: true,
+    };
+    const ctrl = sandbox.window.AGLR.stream.createStreamController({
+      state,
+      $: (id) => (id === 'chat-stream' ? chatStream : null),
+      esc: sandbox.window.escHtml,
+      renderMd: sandbox.window.renderMarkdown,
+      isConversationRunning: () => state.wsRunning,
+    });
+
+    // Active turn: checklist is rendered as a standalone card outside .step-group and defaults to open
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="checklist-card is-active" data-detail-key="gchk-u0" open'));
+    assert.ok(chatStream.innerHTML.includes('class="step-group is-active" data-detail-key="work-u0"'));
+    assert.equal(chatStream.innerHTML.includes('step-chk-details'), false);
+    assert.equal(chatStream.innerHTML.includes('step-group-progress'), false);
+    assert.ok(chatStream.innerHTML.indexOf('class="checklist-card') < chatStream.innerHTML.indexOf('class="step-group'));
+    // Inside work_group, no 执行计划 duplicate appears
+    const workGroupHtml = chatStream.innerHTML.slice(chatStream.innerHTML.indexOf('class="step-group'));
+    assert.equal(workGroupHtml.includes('执行计划'), false);
+
+    // Manually collapsing the active checklist persists across re-renders without opening work_group
+    state.manualClosedKeys.add('gchk-u0');
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="checklist-card is-active" data-detail-key="gchk-u0">'));
+    assert.equal(chatStream.innerHTML.includes('data-detail-key="gchk-u0" open'), false);
+    assert.equal(chatStream.innerHTML.includes('data-detail-key="work-u0" open'), false);
+
+    // Completed turn: checklist defaults to collapsed and can be expanded independently
+    state.wsRunning = false;
+    state.manualClosedKeys.clear();
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="checklist-card" data-detail-key="gchk-u0">'));
+    assert.equal(chatStream.innerHTML.includes('data-detail-key="gchk-u0" open'), false);
+
+    state.expandedKeys.add('gchk-u0');
+    ctrl.renderStream();
+    assert.ok(chatStream.innerHTML.includes('class="checklist-card" data-detail-key="gchk-u0" open'));
+    assert.equal(chatStream.innerHTML.includes('data-detail-key="work-u0" open'), false);
   });
 }

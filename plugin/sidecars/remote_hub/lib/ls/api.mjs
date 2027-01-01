@@ -752,8 +752,8 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
         if (rest === 'revert' && method === 'POST') {
           const b = await body();
           const stepIndex = Number(b.stepIndex);
-          if (!Number.isInteger(stepIndex) || stepIndex < 0) {
-            throw new RPCError('stepIndex must be a non-negative integer', 'invalid_argument');
+          if (!Number.isInteger(stepIndex) || stepIndex < -1) {
+            throw new RPCError('stepIndex must be an integer >= -1', 'invalid_argument');
           }
           const data = await runConversationMutation(id, async () => {
             const result = await router.rpcForConversation('RevertToCascadeStep', id, {

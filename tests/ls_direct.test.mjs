@@ -978,6 +978,36 @@ export async function runLsDirectTests() {
       assert.deepEqual(revData.metadata?.revertedUris, ['file:///tmp/demo-app/a.ts']);
       assert.equal(calls.find((c) => c.method === 'RevertToCascadeStep')?.body?.stepIndex, 1);
 
+      // Reverting before step 0 uses stepIndex: -1 (matches Antigravity Desktop / LS contract)
+      const revInvalidRes = await fetch(`${base}/api/conversations/${cascadeId}/revert`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: -2 }),
+      });
+      assert.equal(revInvalidRes.status, 400);
+
+      const previewFirstRes = await fetch(`${base}/api/conversations/${cascadeId}/revert-preview`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: -1 }),
+      });
+      assert.equal(previewFirstRes.status, 200);
+
+      const revFirstRes = await fetch(`${base}/api/conversations/${cascadeId}/revert`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepIndex: -1 }),
+      });
+      assert.equal(revFirstRes.status, 200);
+      assert.equal(calls.filter((c) => c.method === 'RevertToCascadeStep').at(-1)?.body?.stepIndex, -1);
+      assert.equal(ls.steps.length, 0);
+
+      const emptyTailRes = await apiJson(`/api/conversations/${cascadeId}/steps?offset=0&tail=100`);
+      assert.equal(emptyTailRes.status, 200);
+      assert.deepEqual(emptyTailRes.data.steps, []);
+      assert.equal(emptyTailRes.data.offset, 0);
+      assert.equal(emptyTailRes.data.stepCount, 0);
+
       const closeP = new Promise((resolve) => ws.addEventListener('close', resolve, { once: true }));
       hub.revokeDevice(pairData.device.id);
       await closeP;
