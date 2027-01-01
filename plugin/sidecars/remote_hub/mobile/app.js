@@ -373,6 +373,7 @@
     modelMenuPath: [],
     modelMenuView: 'models',
     selectedWorkspaceUri: '',
+    selectedProjectId: '',
     workspaceMenuOpen: false,
     workspaceSearch: '',
     contextMenuOpen: false,
@@ -1527,6 +1528,8 @@
     const permMode = getActivePermissionMode();
     const fileAccessGranted = permMode === 'turbo';
     const wsUri = state.selectedWorkspaceUri || $('new-conv-workspace')?.value || undefined;
+    const projectId = wsUri || state.selectedProjectId ? state.selectedProjectId || undefined : undefined;
+    const modelPayload = modelCtrl.modelPayload();
     input.value = '';
     input.style.height = 'auto';
     clearComposerDraft(draftKey);
@@ -1561,7 +1564,9 @@
         const created = await api('/api/conversations', {
           method: 'POST',
           body: JSON.stringify({
-            ...(wsUri ? { workspaceFolderAbsoluteUri: wsUri } : { noProject: true }),
+            ...(wsUri ? { workspaceFolderAbsoluteUri: wsUri } : projectId ? {} : { noProject: true }),
+            ...(projectId ? { projectId } : {}),
+            ...(modelPayload.model && !modelPayload.executionModel ? { model: modelPayload.model } : {}),
             permissionMode: permMode,
             fileAccessGranted,
           }),
@@ -1571,10 +1576,12 @@
         state.permissionModeByConv.set(targetId, permMode);
         state.permissionModeByConv.delete('__draft__');
         savePermissionModeMap(state.permissionModeByConv);
+        const createdProjectId = created.projectId || projectId || '';
         state.activeSummary = {
           summary: t('新会话'),
           status: 'CASCADE_RUN_STATUS_RUNNING',
           permissionMode: permMode,
+          ...(createdProjectId ? { projectId: createdProjectId } : {}),
           workspaces: wsUri ? [{ workspaceFolderAbsoluteUri: wsUri }] : [],
         };
         state.wsRunning = true;
@@ -1589,7 +1596,7 @@
           items: payload.items,
           ...(payload.media.length ? { media: payload.media } : {}),
           clientMessageId: optimisticId,
-          ...modelCtrl.modelPayload(),
+          ...modelPayload,
           permissionMode: permMode,
           fileAccessGranted,
         }),
@@ -1892,7 +1899,7 @@
     }, 1500);
   }
 
-  function startNewDraftConversation(workspaceUri = '', workspaceName = '') {
+  function startNewDraftConversation(workspaceUri = '', workspaceName = '', projectId = '') {
     saveCurrentComposerDraft();
     state.gen += 1;
     closeWs();
@@ -1921,10 +1928,10 @@
     state.rawTextByKey.clear();
     state.stickBottom = true;
 
-    if (workspaceUri || workspaceName) {
-      wsPickerCtrl.selectByUriOrName(workspaceUri, workspaceName);
+    if (workspaceUri || workspaceName || projectId) {
+      wsPickerCtrl.selectByUriOrName(workspaceUri, workspaceName, projectId);
     } else {
-      wsPickerCtrl.select('');
+      wsPickerCtrl.select('', '');
     }
 
     $('view-app').classList.add('in-chat');
@@ -2026,7 +2033,11 @@
     const grpNew = e.target.closest('[data-group-new-uri]');
     if (grpNew) {
       e.stopPropagation();
-      startNewDraftConversation(grpNew.dataset.groupNewUri || '', grpNew.dataset.groupNewName || '');
+      startNewDraftConversation(
+        grpNew.dataset.groupNewUri || '',
+        grpNew.dataset.groupNewName || '',
+        grpNew.dataset.groupNewProjectId || ''
+      );
       return;
     }
     const grpToggle = e.target.closest('[data-group-toggle]');
@@ -2437,7 +2448,7 @@
     e.stopPropagation();
     const row = e.target.closest('[data-pick-ws]');
     if (row) {
-      wsPickerCtrl.select(row.dataset.pickWs);
+      wsPickerCtrl.select(row.dataset.pickWs, row.dataset.pickProjectId || '');
       syncPermissionTrigger();
       if (state.permissionMenuOpen) renderPermissionPopover();
     }

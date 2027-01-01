@@ -132,42 +132,170 @@ export function withNormalizedConversationWorkspaces(summary) {
   return { ...summary, workspaces };
 }
 
-const PROJECT_NAME_CACHE_TTL_MS = 30_000;
-const projectNameCache = new Map();
+export const OUTSIDE_OF_PROJECT_ID = 'outside-of-project';
 
-export async function getProjectNameMap(homeDir = homedir()) {
-  const now = Date.now();
-  const cached = projectNameCache.get(homeDir);
-  if (cached && now - cached.at <= PROJECT_NAME_CACHE_TTL_MS) {
-    return cached.map;
+export function isRealProjectId(id) {
+  return typeof id === 'string' && Boolean(id.trim()) && id.trim() !== OUTSIDE_OF_PROJECT_ID;
+}
+
+export function normalizeWorkspaceUriKey(uri) {
+  if (typeof uri !== 'string') return '';
+  let raw = uri.trim();
+  if (!raw) return '';
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // Keep raw string when URI contains malformed percent sequences
+  }
+  raw = raw.replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/^\/[A-Za-z]:/.test(raw)) raw = raw.slice(1);
+  return raw.toLowerCase();
+}
+
+function toFileUri(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/^file:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.includes('\n')) return `file://${encodeURI(trimmed)}`;
+  return '';
+}
+
+function collectOrderedProjectUris(value, out, seen, depth = 0) {
+  if (!value || depth > 5) return;
+  if (typeof value === 'string') {
+    const uri = toFileUri(value);
+    const key = normalizeWorkspaceUriKey(uri);
+    if (uri && key && !seen.has(key)) {
+      seen.add(key);
+      out.push(uri);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectOrderedProjectUris(item, out, seen, depth + 1);
+    return;
+  }
+  if (isRecord(value)) {
+    // Prefer primary folderUri / gitFolder.folderUri ordering used by Antigravity 2.x ProjectResources
+    for (const key of ['folderUri', 'folder_uri', 'workspaceUri', 'workspace_uri', 'rootUri', 'rootPath']) {
+      if (key in value) collectOrderedProjectUris(value[key], out, seen, depth + 1);
+    }
+    if ('gitFolder' in value) collectOrderedProjectUris(value.gitFolder, out, seen, depth + 1);
+    if ('git_folder' in value) collectOrderedProjectUris(value.git_folder, out, seen, depth + 1);
+    if ('resources' in value) collectOrderedProjectUris(value.resources, out, seen, depth + 1);
+    if ('workspaceUris' in value) collectOrderedProjectUris(value.workspaceUris, out, seen, depth + 1);
+    if ('workspace_uris' in value) collectOrderedProjectUris(value.workspace_uris, out, seen, depth + 1);
+  }
+}
+
+export function extractProjectWorkspaceUris(project) {
+  if (!isRecord(project)) return [];
+  const out = [];
+  const seen = new Set();
+  collectOrderedProjectUris(project.projectResources ?? project.project_resources, out, seen);
+  collectOrderedProjectUris(
+    project.workspaceUri ?? project.workspace_uri ?? project.rootUri ?? project.rootPath,
+    out,
+    seen
+  );
+  collectOrderedProjectUris(project.environments, out, seen);
+  return out;
+}
+
+export function normalizeProjectRecord(raw) {
+  if (!isRecord(raw) || !isRealProjectId(raw.id)) return null;
+  // Sidecar projects (e.g. lan-remote/remote_hub, swarm/swarm_board) are internal plugin containers
+  if (isRecord(raw.sidecar) && (raw.sidecar.sidecarId || raw.sidecar.sidecar_id || Object.keys(raw.sidecar).length > 0)) {
+    return null;
+  }
+  const id = raw.id.trim();
+  let name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (name) {
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      // Keep the raw name
+    }
+  }
+  const workspaceUris = extractProjectWorkspaceUris(raw);
+  return {
+    id,
+    name,
+    workspaceUris,
+    primaryWorkspaceUri: workspaceUris[0] || '',
+  };
+}
+
+export function findProjectForWorkspaceUri(projects, workspaceUri) {
+  const want = normalizeWorkspaceUriKey(workspaceUri);
+  if (!want || !Array.isArray(projects) || projects.length === 0) return null;
+
+  const bySpecificity = (a, b) => (a.workspaceUris?.length || 999) - (b.workspaceUris?.length || 999);
+
+  // Pass 1: exact primary folder match (disambiguates projects sharing secondary gitFolders)
+  const primaryMatches = projects.filter(
+    (p) => p && isRealProjectId(p.id) && normalizeWorkspaceUriKey(p.primaryWorkspaceUri) === want
+  );
+  if (primaryMatches.length > 0) {
+    primaryMatches.sort(bySpecificity);
+    return primaryMatches[0];
   }
 
-  const map = new Map();
+  // Pass 2: secondary resource match
+  const secondaryMatches = projects.filter(
+    (p) =>
+      p &&
+      isRealProjectId(p.id) &&
+      Array.isArray(p.workspaceUris) &&
+      p.workspaceUris.some((u) => normalizeWorkspaceUriKey(u) === want)
+  );
+  if (secondaryMatches.length > 0) {
+    secondaryMatches.sort(bySpecificity);
+    return secondaryMatches[0];
+  }
+
+  return null;
+}
+
+const PROJECT_CACHE_TTL_MS = 30_000;
+const diskProjectsCache = new Map();
+
+export async function readDiskProjects(homeDir = homedir()) {
+  const now = Date.now();
+  const cached = diskProjectsCache.get(homeDir);
+  if (cached && now - cached.at <= PROJECT_CACHE_TTL_MS) {
+    return cached.projects;
+  }
+
+  const projects = [];
   const projectsDir = join(homeDir, '.gemini', 'config', 'projects');
   let files;
   try {
     files = await readdir(projectsDir);
   } catch {
-    projectNameCache.set(homeDir, { at: now, map });
-    return map;
+    diskProjectsCache.set(homeDir, { at: now, projects });
+    return projects;
   }
   for (const file of files) {
     if (!file.endsWith('.json')) continue;
     try {
       const data = JSON.parse(await readFile(join(projectsDir, file), 'utf8'));
-      if (data.id && data.name) {
-        let name = data.name;
-        try {
-          name = decodeURIComponent(name);
-        } catch {
-          // Keep the raw name
-        }
-        map.set(data.id, name);
-      }
+      const normalized = normalizeProjectRecord(data);
+      if (normalized) projects.push(normalized);
     } catch {
       // Ignore invalid json
     }
   }
-  projectNameCache.set(homeDir, { at: now, map });
+  diskProjectsCache.set(homeDir, { at: now, projects });
+  return projects;
+}
+
+export async function getProjectNameMap(homeDir = homedir()) {
+  const projects = await readDiskProjects(homeDir);
+  const map = new Map();
+  for (const proj of projects) {
+    if (proj.id && proj.name) map.set(proj.id, proj.name);
+  }
   return map;
 }

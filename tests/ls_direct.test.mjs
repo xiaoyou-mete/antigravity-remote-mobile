@@ -1070,4 +1070,149 @@ export async function runLsDirectTests() {
       rmSync(appData, { recursive: true, force: true });
     }
   });
+
+  await test('End-to-end project creation via ConversationService/CreateConversation over HTTP preserves Desktop project binding', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'aglr-proj-data-'));
+    const appData = mkdtempSync(join(tmpdir(), 'aglr-proj-brain-'));
+    const calls = [];
+    const mockSockets = new Set();
+
+    const mockServer = createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf-8')) : {};
+        calls.push({
+          url: req.url,
+          body,
+          connectVersion: req.headers['connect-protocol-version'],
+          agCsrf: req.headers['x-antigravity-csrf-token'],
+        });
+        const reply = (status, data) => {
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(data));
+        };
+
+        if (req.url === '/product.v1.ConversationService/CreateConversation') {
+          return reply(200, {
+            conversation: {
+              id: 'proj-conv-123',
+              metadata: { projectId: body.projectId || 'outside-of-project' },
+            },
+          });
+        }
+        const method = req.url.split('/').pop();
+        switch (method) {
+          case 'GetWorkspaceInfos':
+            return reply(200, { homeDirPath: '/Users/demo', workspaceInfos: [] });
+          case 'ListProjects':
+            return reply(200, { projectIds: ['proj-codex', 'proj-ag', 'outside-of-project'] });
+          case 'ReadProjects':
+            return reply(200, {
+              projects: [
+                {
+                  id: 'proj-codex',
+                  name: 'codex-romete-mobile',
+                  projectResources: {
+                    resources: [
+                      { folderUri: 'file:///Volumes/dev/codex-romete-mobile' },
+                      { gitFolder: { folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' } },
+                    ],
+                  },
+                },
+                {
+                  id: 'proj-ag',
+                  name: 'antigravity-remote-mobile',
+                  projectResources: {
+                    resources: [{ folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' }],
+                  },
+                },
+                { id: 'outside-of-project', name: 'Outside of Project' },
+              ],
+            });
+          case 'GetAllCascadeTrajectories':
+            return reply(200, { trajectorySummaries: {} });
+          case 'UpdateConversationAnnotations':
+            return reply(200, {});
+          default:
+            return reply(404, { code: 'not_found', message: `unknown ${req.url}` });
+        }
+      });
+    });
+    mockServer.on('connection', (s) => {
+      mockSockets.add(s);
+      s.on('close', () => mockSockets.delete(s));
+    });
+
+    await new Promise((r) => mockServer.listen(0, '127.0.0.1', r));
+    const lsPort = mockServer.address().port;
+
+    const hub = createRemoteHub({
+      dataDir,
+      appDataDir: appData,
+      homeDir: appData,
+      lsAddress: `127.0.0.1:${lsPort}`,
+      csrfToken: 'proj-csrf',
+      lsOptions: { daemonDirs: [], processScan: false },
+      syncManifestLocale: false,
+      listenHost: '127.0.0.1',
+      portOverride: 0,
+    });
+
+    try {
+      const started = await hub.startLanServer();
+      const base = `http://127.0.0.1:${started.port}`;
+      const token = hub.getPanelState().lan.pairUrl.split('#')[1];
+      const pairData = await (
+        await fetch(`${base}/__aglr/auth/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        })
+      ).json();
+      const headers = {
+        Cookie: `aglr_session=${encodeURIComponent(pairData.sessionToken)}`,
+        'Content-Type': 'application/json',
+      };
+
+      const wsRes = await (await fetch(`${base}/api/workspaces`, { headers })).json();
+      assert.equal(wsRes.workspaceInfos.length, 2);
+      assert.equal(wsRes.workspaceInfos.find((w) => w.projectId === 'proj-codex')?.workspaceUri, 'file:///Volumes/dev/codex-romete-mobile');
+
+      // Creating with workspaceFolderAbsoluteUri resolves proj-codex and calls ConversationService/CreateConversation
+      const createRes = await fetch(`${base}/api/conversations`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          workspaceFolderAbsoluteUri: 'file:///Volumes/dev/codex-romete-mobile',
+          permissionMode: 'auto',
+          model: 'MODEL_PLACEHOLDER_M532',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const createData = await createRes.json();
+      assert.equal(createData.cascadeId, 'proj-conv-123');
+      assert.equal(createData.projectId, 'proj-codex');
+      assert.deepEqual(createData.workspaceUris, [
+        'file:///Volumes/dev/codex-romete-mobile',
+        'file:///Volumes/dev/antigravity-remote-mobile',
+      ]);
+
+      const csCall = calls.find((c) => c.url === '/product.v1.ConversationService/CreateConversation');
+      assert.ok(csCall);
+      assert.equal(csCall.connectVersion, '1');
+      assert.equal(csCall.agCsrf, 'proj-csrf');
+      assert.deepEqual(csCall.body, { projectId: 'proj-codex', model: 'MODEL_PLACEHOLDER_M532' });
+      assert.equal(calls.some((c) => c.url.endsWith('/StartCascade')), false);
+    } finally {
+      await hub.destroy();
+      for (const s of mockSockets) s.destroy();
+      if (mockServer.listening) {
+        mockServer.closeAllConnections?.();
+        await new Promise((r) => mockServer.close(r));
+      }
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(appData, { recursive: true, force: true });
+    }
+  });
 }

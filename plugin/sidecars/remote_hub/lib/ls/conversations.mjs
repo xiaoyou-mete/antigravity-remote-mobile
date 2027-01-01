@@ -8,9 +8,14 @@
 import {
   conversationDirsForAppDataDirs,
   extractConversationWorkspaces,
+  findProjectForWorkspaceUri,
   getMetadata,
   getPrimaryWorkspaceUri,
   getProjectNameMap,
+  isRealProjectId,
+  normalizeProjectRecord,
+  normalizeWorkspaceUriKey,
+  readDiskProjects,
   scanDiskConversations,
   withNormalizedConversationWorkspaces,
 } from './metadata.mjs';
@@ -293,22 +298,60 @@ export function createConversationHandlers({
     );
   }
 
-  async function fetchProjectPermissionMap(projectIds) {
-    const map = new Map();
-    const ids = [...new Set(projectIds.filter((id) => typeof id === 'string' && id.trim()))];
-    if (ids.length === 0) return map;
+  async function loadAllProjects() {
+    const byId = new Map();
+    const [diskProjects, rpcProjects] = await Promise.all([
+      readDiskProjects(homeDir).catch(() => []),
+      (async () => {
+        try {
+          const listRes = await router.rpcAny('ListProjects', {});
+          const ids = Array.isArray(listRes?.projectIds)
+            ? listRes.projectIds.filter((id) => isRealProjectId(id))
+            : [];
+          if (ids.length === 0) return [];
+          const readRes = await router.rpcAny('ReadProjects', { ids });
+          return (Array.isArray(readRes?.projects) ? readRes.projects : [])
+            .map((p) => normalizeProjectRecord(p))
+            .filter(Boolean);
+        } catch {
+          return [];
+        }
+      })(),
+    ]);
+
+    for (const proj of diskProjects) byId.set(proj.id, proj);
+    for (const proj of rpcProjects) {
+      const prev = byId.get(proj.id);
+      byId.set(proj.id, {
+        ...prev,
+        ...proj,
+        name: proj.name || prev?.name || '',
+        workspaceUris: proj.workspaceUris.length > 0 ? proj.workspaceUris : prev?.workspaceUris || [],
+        primaryWorkspaceUri: proj.primaryWorkspaceUri || prev?.primaryWorkspaceUri || '',
+      });
+    }
+    return [...byId.values()];
+  }
+
+  async function fetchProjectDetailsMap(projectIds) {
+    const permMap = new Map();
+    const nameMap = new Map();
+    const ids = [...new Set(projectIds.filter((id) => isRealProjectId(id)).map((id) => id.trim()))];
+    if (ids.length === 0) return { permMap, nameMap };
     try {
       const res = await router.rpcAny('ReadProjects', { ids });
       for (const proj of Array.isArray(res?.projects) ? res.projects : []) {
-        const id = proj?.id;
+        const id = isRealProjectId(proj?.id) ? proj.id.trim() : '';
         if (!id) continue;
         const mode = extractProjectPermissionMode(proj);
-        if (mode) map.set(id, mode);
+        if (mode) permMap.set(id, mode);
+        const normalized = normalizeProjectRecord(proj);
+        if (normalized?.name) nameMap.set(id, normalized.name);
       }
     } catch {
       // Older LS versions may not expose ReadProjects
     }
-    return map;
+    return { permMap, nameMap };
   }
 
   async function listConversations() {
@@ -352,7 +395,9 @@ export function createConversationHandlers({
               const cachedMode = conversationPermissionCache?.get(id);
               if (cachedMode) summary.permissionMode = cachedMode;
             }
-            const projectId = summary.trajectoryMetadata?.projectId || summary.annotations?.projectId;
+            const rawProjectId = summary.trajectoryMetadata?.projectId || summary.annotations?.projectId;
+            const projectId = isRealProjectId(rawProjectId) ? rawProjectId.trim() : '';
+            if (projectId) summary.projectId = projectId;
             const projectName = projectId ? projectNameMap.get(projectId) : undefined;
             if (projectName) summary.projectName = projectName;
 
@@ -387,13 +432,17 @@ export function createConversationHandlers({
         }
         const existing = merged[id];
         const title = (ann.title && ann.title.trim()) || existing?.summary || (st.summary && st.summary.trim()) || '';
+        const rawProjectId =
+          md.projectId || existing?.projectId || existing?.trajectoryMetadata?.projectId || existing?.annotations?.projectId;
+        const projectId = isRealProjectId(rawProjectId) ? rawProjectId.trim() : '';
         const projectName =
-          existing?.projectName || (md.projectId ? projectNameMap.get(md.projectId) : undefined);
+          existing?.projectName || (projectId ? projectNameMap.get(projectId) : undefined);
 
         if (existing) {
           finalMerged[id] = {
             ...existing,
             summary: title,
+            ...(projectId ? { projectId } : {}),
             ...(projectName ? { projectName } : {}),
             ...(st.updateTime && !existing.lastModifiedTime ? { lastModifiedTime: st.updateTime } : {}),
             pinned: Boolean(ann.pinned),
@@ -413,6 +462,7 @@ export function createConversationHandlers({
             createdTime: md.createTime || '',
             trajectoryId: '',
             workspaces,
+            ...(projectId ? { projectId } : {}),
             ...(projectName ? { projectName } : {}),
             pinned: Boolean(ann.pinned),
             starred: Boolean(ann.starred),
@@ -424,17 +474,27 @@ export function createConversationHandlers({
       if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
       const projectIds = [];
       for (const conv of csRes.data.conversations.slice(0, MAX_TOTAL_CONVERSATIONS)) {
-        const pid = conv?.metadata?.projectId || merged[conv?.id]?.trajectoryMetadata?.projectId || merged[conv?.id]?.annotations?.projectId;
-        if (pid) projectIds.push(pid);
+        const pid =
+          finalMerged[conv?.id]?.projectId ||
+          conv?.metadata?.projectId ||
+          merged[conv?.id]?.trajectoryMetadata?.projectId ||
+          merged[conv?.id]?.annotations?.projectId;
+        if (isRealProjectId(pid)) projectIds.push(pid.trim());
       }
-      const projectPermMap = await fetchProjectPermissionMap(projectIds);
-      if (projectPermMap.size > 0) {
+      const { permMap: projectPermMap, nameMap: rpcProjectNameMap } = await fetchProjectDetailsMap(projectIds);
+      if (projectPermMap.size > 0 || rpcProjectNameMap.size > 0) {
         for (const conv of csRes.data.conversations.slice(0, MAX_TOTAL_CONVERSATIONS)) {
           const entry = finalMerged[conv?.id];
           if (!entry) continue;
-          const pid = conv?.metadata?.projectId || entry.trajectoryMetadata?.projectId || entry.annotations?.projectId;
-          const projectDefault = pid ? projectPermMap.get(pid) : '';
+          const rawPid =
+            entry.projectId || conv?.metadata?.projectId || entry.trajectoryMetadata?.projectId || entry.annotations?.projectId;
+          const pid = isRealProjectId(rawPid) ? rawPid.trim() : '';
+          if (!pid) continue;
+          const projectDefault = projectPermMap.get(pid);
           if (projectDefault) entry.defaultPermissionMode = projectDefault;
+          if (!entry.projectName && rpcProjectNameMap.has(pid)) {
+            entry.projectName = rpcProjectNameMap.get(pid);
+          }
         }
       }
       await enrichWaitingStates(finalMerged);
@@ -485,14 +545,19 @@ export function createConversationHandlers({
     }
     if (diskOnlyIds.length > 0 && lsInstances.length > 0) warmUpDiskConversations(diskOnlyIds, lsInstances);
     const projectIds = Object.values(finalMerged)
-      .map((s) => s?.trajectoryMetadata?.projectId || s?.annotations?.projectId)
-      .filter(Boolean);
-    const projectPermMap = await fetchProjectPermissionMap(projectIds);
-    if (projectPermMap.size > 0) {
+      .map((s) => s?.projectId || s?.trajectoryMetadata?.projectId || s?.annotations?.projectId)
+      .filter((id) => isRealProjectId(id));
+    const { permMap: projectPermMap, nameMap: rpcProjectNameMap } = await fetchProjectDetailsMap(projectIds);
+    if (projectPermMap.size > 0 || rpcProjectNameMap.size > 0) {
       for (const entry of Object.values(finalMerged)) {
-        const pid = entry?.trajectoryMetadata?.projectId || entry?.annotations?.projectId;
-        const projectDefault = pid ? projectPermMap.get(pid) : '';
+        const rawPid = entry?.projectId || entry?.trajectoryMetadata?.projectId || entry?.annotations?.projectId;
+        const pid = isRealProjectId(rawPid) ? rawPid.trim() : '';
+        if (!pid) continue;
+        const projectDefault = projectPermMap.get(pid);
         if (projectDefault) entry.defaultPermissionMode = projectDefault;
+        if (!entry.projectName && rpcProjectNameMap.has(pid)) {
+          entry.projectName = rpcProjectNameMap.get(pid);
+        }
       }
     }
     await enrichWaitingStates(finalMerged);
@@ -533,10 +598,32 @@ export function createConversationHandlers({
   }
 
   async function listWorkspaces() {
-    const lsInstances = await instances();
-    const workspaceMap = new Map();
+    const [lsInstances, projects] = await Promise.all([instances(), loadAllProjects()]);
+    const workspaceByKey = new Map();
     let homeDirPath = '';
     let homeDirUri = '';
+
+    const upsertWorkspace = (info) => {
+      const workspaceUri = typeof info?.workspaceUri === 'string' ? info.workspaceUri.trim() : '';
+      const key = normalizeWorkspaceUriKey(workspaceUri);
+      if (!workspaceUri || !key) return;
+      const existing = workspaceByKey.get(key);
+      if (!existing) {
+        workspaceByKey.set(key, { ...info, workspaceUri });
+        return;
+      }
+      workspaceByKey.set(key, {
+        ...existing,
+        ...info,
+        workspaceUri: existing.workspaceUri || workspaceUri,
+        ...(existing.gitRootUri || info.gitRootUri ? { gitRootUri: existing.gitRootUri || info.gitRootUri } : {}),
+        ...(existing.projectId || info.projectId ? { projectId: existing.projectId || info.projectId } : {}),
+        ...(existing.projectName || info.projectName ? { projectName: existing.projectName || info.projectName } : {}),
+        ...(existing.workspaceUris || info.workspaceUris
+          ? { workspaceUris: existing.workspaceUris || info.workspaceUris }
+          : {}),
+      });
+    };
 
     await Promise.allSettled(
       lsInstances.map(async (inst) => {
@@ -544,12 +631,22 @@ export function createConversationHandlers({
           const data = await router.rpc.call('GetWorkspaceInfos', {}, inst);
           if (data.homeDirPath) homeDirPath = data.homeDirPath;
           if (data.homeDirUri) homeDirUri = data.homeDirUri;
-          for (const info of data.workspaceInfos ?? []) workspaceMap.set(info.workspaceUri, info);
+          for (const info of data.workspaceInfos ?? []) upsertWorkspace(info);
         } catch {
           // Skip unreachable instances
         }
       })
     );
+
+    for (const proj of projects) {
+      if (!proj.primaryWorkspaceUri) continue;
+      upsertWorkspace({
+        workspaceUri: proj.primaryWorkspaceUri,
+        projectId: proj.id,
+        ...(proj.name ? { projectName: proj.name } : {}),
+        ...(proj.workspaceUris.length > 1 ? { workspaceUris: proj.workspaceUris } : {}),
+      });
+    }
 
     await Promise.allSettled(
       lsInstances.map(async (inst) => {
@@ -558,10 +655,14 @@ export function createConversationHandlers({
           for (const summary of Object.values(data.trajectorySummaries ?? {})) {
             for (const workspace of extractConversationWorkspaces(summary)) {
               const workspaceUri = workspace.workspaceFolderAbsoluteUri;
-              if (!workspaceUri || workspaceMap.has(workspaceUri)) continue;
-              workspaceMap.set(workspaceUri, {
+              if (!workspaceUri) continue;
+              const matchedProject = findProjectForWorkspaceUri(projects, workspaceUri);
+              upsertWorkspace({
                 workspaceUri,
                 ...(workspace.gitRootAbsoluteUri ? { gitRootUri: workspace.gitRootAbsoluteUri } : {}),
+                ...(matchedProject ? { projectId: matchedProject.id } : {}),
+                ...(matchedProject?.name ? { projectName: matchedProject.name } : {}),
+                ...(matchedProject?.workspaceUris?.length > 1 ? { workspaceUris: matchedProject.workspaceUris } : {}),
               });
             }
           }
@@ -571,12 +672,49 @@ export function createConversationHandlers({
       })
     );
 
-    return { homeDirPath, homeDirUri, workspaceInfos: [...workspaceMap.values()] };
+    return { homeDirPath, homeDirUri, workspaceInfos: [...workspaceByKey.values()] };
+  }
+
+  async function tryCreateViaConversationService(csPayload, targetInstance) {
+    const attempt = async (payload) => {
+      if (bridge?.hasConversationServiceConfig?.()) {
+        const res = await bridge.callConversationService('CreateConversation', payload);
+        if (res?.ok && res.data?.conversation?.id) return res.data.conversation;
+        if (res?.status === 400 && payload.model) return { _retryWithoutModel: true };
+        return null;
+      }
+      if (targetInstance && typeof router.rpc.callConversationService === 'function') {
+        try {
+          const data = await router.rpc.callConversationService('CreateConversation', payload, targetInstance);
+          if (data?.conversation?.id) return data.conversation;
+        } catch (err) {
+          if (err instanceof RPCError && err.code === 'invalid_argument' && payload.model) {
+            return { _retryWithoutModel: true };
+          }
+          // Fall back to StartCascade on LS versions without ConversationService
+        }
+      }
+      return null;
+    };
+
+    let conv = await attempt(csPayload);
+    if (conv?._retryWithoutModel) {
+      const { model: _ignored, ...withoutModel } = csPayload;
+      conv = await attempt(withoutModel);
+    }
+    return conv && conv.id ? conv : null;
   }
 
   async function createConversation(body) {
     const safeBody = body && typeof body === 'object' ? body : {};
-    const { noProject, permissionMode: rawPermissionMode, fileAccessGranted: rawFileAccessGranted, ...rpcBody } = safeBody;
+    const {
+      noProject,
+      projectId: rawProjectId,
+      model: rawModel,
+      permissionMode: rawPermissionMode,
+      fileAccessGranted: rawFileAccessGranted,
+      ...rpcBody
+    } = safeBody;
     const explicitNoProject = noProject === true;
     const permissionMode = normalizePermissionMode(rawPermissionMode);
     const fileAccessGranted =
@@ -584,6 +722,7 @@ export function createConversationHandlers({
         ? rawFileAccessGranted
         : permissionMode === 'turbo';
     const metadata = getMetadata(fileAccessGranted);
+    const csModel = typeof rawModel === 'string' && rawModel.trim() ? rawModel.trim() : '';
     const workspaceUris = explicitNoProject
       ? []
       : Array.isArray(rpcBody.workspaceUris)
@@ -591,30 +730,55 @@ export function createConversationHandlers({
         : [];
     let workspaceUri = explicitNoProject
       ? undefined
-      : typeof rpcBody.workspaceFolderAbsoluteUri === 'string'
-        ? rpcBody.workspaceFolderAbsoluteUri
+      : typeof rpcBody.workspaceFolderAbsoluteUri === 'string' && rpcBody.workspaceFolderAbsoluteUri.trim()
+        ? rpcBody.workspaceFolderAbsoluteUri.trim()
         : workspaceUris[0];
-    const lsInstances = await instances();
+    const [lsInstances, projects] = await Promise.all([
+      instances(),
+      explicitNoProject ? Promise.resolve([]) : loadAllProjects(),
+    ]);
 
     if (lsInstances.length === 0) {
       throw new RPCError('No running Language Server found.', 'unavailable');
     }
 
+    let resolvedProjectId = !explicitNoProject && isRealProjectId(rawProjectId) ? rawProjectId.trim() : '';
+    let resolvedProject = resolvedProjectId ? projects.find((p) => p.id === resolvedProjectId) || null : null;
+    if (!explicitNoProject && !resolvedProject && workspaceUri) {
+      resolvedProject = findProjectForWorkspaceUri(projects, workspaceUri);
+      if (resolvedProject) resolvedProjectId = resolvedProject.id;
+    }
+    if (!explicitNoProject && !workspaceUri && resolvedProject?.primaryWorkspaceUri) {
+      workspaceUri = resolvedProject.primaryWorkspaceUri;
+    }
+
+    const pickHubInstance = () =>
+      lsInstances.find((i) => i.source === 'env' && servesAllProjects(i)) ??
+      lsInstances.find(servesAllProjects) ??
+      lsInstances[0];
+
     let targetInstance;
     if (explicitNoProject) {
-      targetInstance = lsInstances.find(servesAllProjects) ?? lsInstances[0];
+      targetInstance = pickHubInstance();
     } else if (workspaceUri) {
       const wsId = normalizeWorkspaceId(uriToWorkspaceId(workspaceUri));
       targetInstance =
         lsInstances.find((i) => i.workspaceId && normalizeWorkspaceId(i.workspaceId) === wsId) ?? undefined;
       const hubs = lsInstances.filter(servesAllProjects);
-      targetInstance ??= hubs.length === 1 ? hubs[0] : undefined;
+      targetInstance ??=
+        hubs.length === 1
+          ? hubs[0]
+          : resolvedProjectId && (bridge?.hasConversationServiceConfig?.() || hubs.length > 0)
+            ? pickHubInstance()
+            : undefined;
       if (!targetInstance) {
         throw new RPCError(
           'No Language Server found for this workspace. Open the project in Antigravity first.',
           'unavailable'
         );
       }
+    } else if (resolvedProjectId) {
+      targetInstance = pickHubInstance();
     } else {
       targetInstance = lsInstances[0];
       const urisById = new Map();
@@ -652,22 +816,58 @@ export function createConversationHandlers({
         );
       }
       workspaceUri = urisById.size === 1 ? [...urisById.values()][0] : undefined;
+      if (workspaceUri && !resolvedProjectId) {
+        resolvedProject = findProjectForWorkspaceUri(projects, workspaceUri);
+        if (resolvedProject) resolvedProjectId = resolvedProject.id;
+      }
     }
 
-    const startWorkspaceUris = workspaceUris.length > 0 ? workspaceUris : workspaceUri ? [workspaceUri] : [];
-    const startPayload = {
-      ...rpcBody,
-      metadata,
-      source: typeof rpcBody.source === 'string' ? rpcBody.source : 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
-    };
-    if (explicitNoProject) {
-      delete startPayload.workspaceFolderAbsoluteUri;
-      delete startPayload.workspaceUris;
-    } else {
-      if (workspaceUri) startPayload.workspaceFolderAbsoluteUri = workspaceUri;
-      if (startWorkspaceUris.length > 0) startPayload.workspaceUris = startWorkspaceUris;
+    const startWorkspaceUris =
+      workspaceUris.length > 0
+        ? workspaceUris
+        : resolvedProject?.workspaceUris?.length > 0
+          ? resolvedProject.workspaceUris
+          : workspaceUri
+            ? [workspaceUri]
+            : [];
+
+    let data = null;
+    if (explicitNoProject || resolvedProjectId) {
+      const csPayload = {
+        ...(!explicitNoProject && resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+        ...(csModel ? { model: csModel } : {}),
+      };
+      const csTarget = servesAllProjects(targetInstance) ? targetInstance : pickHubInstance();
+      const createdConv = await tryCreateViaConversationService(csPayload, csTarget);
+      if (createdConv?.id) {
+        targetInstance = csTarget;
+        data = {
+          cascadeId: createdConv.id,
+          ...(isRealProjectId(createdConv.metadata?.projectId)
+            ? { projectId: createdConv.metadata.projectId }
+            : resolvedProjectId
+              ? { projectId: resolvedProjectId }
+              : {}),
+          ...(!explicitNoProject && startWorkspaceUris.length > 0 ? { workspaceUris: startWorkspaceUris } : {}),
+        };
+      }
     }
-    const data = await router.rpc.call('StartCascade', startPayload, targetInstance);
+
+    if (!data) {
+      const startPayload = {
+        ...rpcBody,
+        metadata,
+        source: typeof rpcBody.source === 'string' ? rpcBody.source : 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+      };
+      if (explicitNoProject) {
+        delete startPayload.workspaceFolderAbsoluteUri;
+        delete startPayload.workspaceUris;
+      } else {
+        if (workspaceUri) startPayload.workspaceFolderAbsoluteUri = workspaceUri;
+        if (startWorkspaceUris.length > 0) startPayload.workspaceUris = startWorkspaceUris;
+      }
+      data = await router.rpc.call('StartCascade', startPayload, targetInstance);
+    }
 
     const newId = data?.cascadeId;
     if (newId) {
@@ -685,11 +885,12 @@ export function createConversationHandlers({
           try {
             await router.rpc.call('UpdateConversationAnnotations', updatePayload, targetInstance);
           } catch (err) {
-            logger.warn?.(`[ls-api] UpdateConversationAnnotations after StartCascade failed: ${err?.message || err}`);
+            logger.warn?.(`[ls-api] UpdateConversationAnnotations after create failed: ${err?.message || err}`);
           }
         }
       }
       signals.emit('activate', newId);
+      signals.emit('conversations_dirty', newId);
     }
     return { status: 201, data };
   }

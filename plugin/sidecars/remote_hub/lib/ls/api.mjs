@@ -327,6 +327,9 @@ export function createLsApi({ router, bridge = null, homeDir, logger = console }
           const reqBody = await body();
           if (reqBody?.workspaceFolderAbsoluteUri) rememberWorkspaceUri(reqBody.workspaceFolderAbsoluteUri);
           const { status, data } = await createConversation(reqBody);
+          for (const uri of Array.isArray(data?.workspaceUris) ? data.workspaceUris : []) {
+            rememberWorkspaceUri(uri);
+          }
           if (data?.cascadeId) signals.emit('mobile_activity', data.cascadeId);
           return sendJson(res, status, data);
         }

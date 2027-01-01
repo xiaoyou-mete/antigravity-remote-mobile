@@ -2191,4 +2191,216 @@ export async function runUiStreamTests() {
     await openConv('conv-b');
     assert.equal(modelLabel.textContent, 'Claude Opus 4.6');
   });
+
+  await test('Mobile sidebar quick-new (+) and workspace picker pass projectId when creating project conversations', async () => {
+    const fetchCalls = [];
+    const byId = new Map();
+    const makeEl = (id = '') => {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const el = {
+        id,
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        scrollTop: 0,
+        scrollHeight: 100,
+        clientHeight: 100,
+        style: {},
+        dataset: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c);
+              else classes.add(c);
+            } else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains: (c) => classes.has(c),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        dispatch: (ev, payload = {}) => {
+          for (const fn of listeners.get(ev) || []) fn(payload);
+        },
+        focus() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+
+    const convList = makeEl('conv-list');
+    const wsPickerBtn = makeEl('btn-workspace-picker');
+    const wsPopover = makeEl('workspace-popover');
+    const wsPopoverList = makeEl('workspace-popover-list');
+    const wsTriggerLabel = makeEl('ws-trigger-label');
+    const newConvWorkspace = makeEl('new-conv-workspace');
+    const composerInput = makeEl('composer-input');
+    const sendForm = makeEl('send-form');
+    makeEl('view-app');
+    makeEl('chat-stream');
+    makeEl('draft-canvas');
+    makeEl('btn-send');
+    makeEl('btn-composer-stop');
+
+    const storage = new Map();
+    const sandbox = {
+      window: null,
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener() {},
+      document: {
+        documentElement: { setAttribute() {}, dataset: {} },
+        body: { classList: { add() {}, remove() {}, toggle() {} } },
+        hidden: false,
+        visibilityState: 'visible',
+        getElementById: (id) => byId.get(id) || makeEl(id),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      crypto: { randomUUID: () => 'opt-proj-1' },
+      WebSocket: class FakeWS {
+        addEventListener() {}
+        send() {}
+        close() {}
+      },
+      EventSource: undefined,
+      fetch: async (url, opts = {}) => {
+        const method = (opts.method || 'GET').toUpperCase();
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        fetchCalls.push({ url, method, body });
+        const respond = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj), json: async () => obj });
+        if (url === '/api/workspaces') {
+          return respond({
+            workspaceInfos: [
+              {
+                workspaceUri: 'file:///Volumes/dev/codex-romete-mobile',
+                projectId: 'proj-codex',
+                projectName: 'codex-romete-mobile',
+              },
+              {
+                workspaceUri: 'file:///Volumes/dev/antigravity-remote-mobile',
+                projectId: 'proj-ag',
+                projectName: 'antigravity-remote-mobile',
+              },
+            ],
+          });
+        }
+        if (url === '/api/models') {
+          return respond({
+            clientModelConfigs: [{ label: 'Gemini Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+            defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+          });
+        }
+        if (url === '/api/settings') return respond({ defaultPermissionMode: 'auto', workspacePermissionModes: {} });
+        if (url === '/api/conversations' && method === 'GET') {
+          return respond({
+            trajectorySummaries: {
+              'conv-1': {
+                summary: 'Existing Codex Chat',
+                status: 'CASCADE_RUN_STATUS_IDLE',
+                lastModifiedTime: '2027-01-01T07:00:00Z',
+                projectId: 'proj-codex',
+                projectName: 'codex-romete-mobile',
+                workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Volumes/dev/codex-romete-mobile' }],
+              },
+            },
+          });
+        }
+        if (url === '/api/conversations' && method === 'POST') {
+          return respond({ cascadeId: 'conv-created-proj', projectId: body?.projectId || '' });
+        }
+        return respond({ ok: true });
+      },
+      console,
+      setInterval: () => 0,
+      clearInterval() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      location: { protocol: 'http:', host: '127.0.0.1:8787', pathname: '/', search: '', hash: '', replace() {} },
+    };
+    sandbox.window = sandbox;
+
+    for (const rel of [
+      '../plugin/sidecars/remote_hub/mobile/js/i18n.js',
+      '../plugin/sidecars/remote_hub/mobile/markdown.js',
+      '../plugin/sidecars/remote_hub/mobile/js/icons.js',
+      '../plugin/sidecars/remote_hub/mobile/js/models.js',
+      '../plugin/sidecars/remote_hub/mobile/js/diff.js',
+      '../plugin/sidecars/remote_hub/mobile/js/sidebar.js',
+      '../plugin/sidecars/remote_hub/mobile/js/timeline.js',
+      '../plugin/sidecars/remote_hub/mobile/js/stream.js',
+      '../plugin/sidecars/remote_hub/mobile/js/context.js',
+      '../plugin/sidecars/remote_hub/mobile/app.js',
+    ]) {
+      vm.runInNewContext(readFileSync(new URL(rel, import.meta.url), 'utf-8'), sandbox, { filename: rel });
+    }
+    const flush = async () => {
+      for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+    };
+    await flush();
+
+    // Sidebar renders data-group-new-project-id="proj-codex" on the group's + button
+    assert.ok(convList.innerHTML.includes('data-group-new-project-id="proj-codex"'));
+
+    // Click + on codex-romete-mobile group -> selects workspace & projectId
+    convList.dispatch('click', {
+      stopPropagation() {},
+      target: {
+        closest: (sel) =>
+          sel === '[data-group-new-uri]'
+            ? {
+                dataset: {
+                  groupNewUri: 'file:///Volumes/dev/codex-romete-mobile',
+                  groupNewName: 'codex-romete-mobile',
+                  groupNewProjectId: 'proj-codex',
+                },
+              }
+            : null,
+      },
+    });
+    assert.equal(wsTriggerLabel.textContent, 'codex-romete-mobile');
+    assert.equal(newConvWorkspace.value, 'file:///Volumes/dev/codex-romete-mobile');
+
+    // Submit first message -> POST /api/conversations includes projectId + workspaceFolderAbsoluteUri + model
+    composerInput.value = '检查工作区';
+    composerInput.dispatch('input');
+    sendForm.dispatch('submit', { preventDefault() {} });
+    await flush();
+
+    const createCall = fetchCalls.find((c) => c.url === '/api/conversations' && c.method === 'POST');
+    assert.equal(createCall?.body?.workspaceFolderAbsoluteUri, 'file:///Volumes/dev/codex-romete-mobile');
+    assert.equal(createCall?.body?.projectId, 'proj-codex');
+    assert.equal(createCall?.body?.model, 'MODEL_PLACEHOLDER_M532');
+
+    // Workspace picker renders data-pick-project-id on project rows
+    wsPickerBtn.dispatch('click', { stopPropagation() {} });
+    assert.ok(wsPopoverList.innerHTML.includes('data-pick-project-id="proj-ag"'));
+    wsPopover.dispatch('click', {
+      stopPropagation() {},
+      target: {
+        closest: (sel) =>
+          sel === '[data-pick-ws]'
+            ? { dataset: { pickWs: 'file:///Volumes/dev/antigravity-remote-mobile', pickProjectId: 'proj-ag' } }
+            : null,
+      },
+    });
+    assert.equal(wsTriggerLabel.textContent, 'antigravity-remote-mobile');
+  });
 }

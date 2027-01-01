@@ -62,6 +62,16 @@
     return true;
   }
 
+  function extractSummaryProjectId(summary) {
+    const raw =
+      summary?.projectId ||
+      summary?.trajectoryMetadata?.projectId ||
+      summary?.annotations?.projectId ||
+      '';
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    return trimmed && trimmed !== 'outside-of-project' ? trimmed : '';
+  }
+
   function extractWorkspaceGroupName(summary) {
     if (summary?.projectName && String(summary.projectName).trim()) {
       return String(summary.projectName).trim();
@@ -121,12 +131,14 @@
       const workspaceUri =
         list.find((c) => typeof c.summary?.workspaces?.[0]?.workspaceFolderAbsoluteUri === 'string')?.summary
           ?.workspaces?.[0]?.workspaceFolderAbsoluteUri || '';
+      const projectId = list.map((c) => extractSummaryProjectId(c.summary)).find(Boolean) || '';
       const hasWaiting = list.some((c) => isWaitingSummary(c.summary));
       const hasRunning = list.some((c) => c.summary?.status === 'CASCADE_RUN_STATUS_RUNNING' || isWaitingSummary(c.summary));
       const hasUnread = list.some((c) => getConversationIndicator(c.id, c.summary, unreadIds) === 'unread');
       groups.push({
         name,
         workspaceUri,
+        projectId,
         items: list,
         hasWaiting,
         hasRunning,
@@ -280,7 +292,7 @@
                 </button>
                 ${
                   canQuickNew
-                    ? `<button type="button" class="ws-group-new" data-group-new-uri="${esc(grp.workspaceUri || '')}" data-group-new-name="${esc(grp.name)}" title="${esc(newTitle)}" aria-label="${esc(newTitle)}">${SVG_ICONS.plus}</button>`
+                    ? `<button type="button" class="ws-group-new" data-group-new-uri="${esc(grp.workspaceUri || '')}" data-group-new-name="${esc(grp.name)}" data-group-new-project-id="${esc(grp.projectId || '')}" title="${esc(newTitle)}" aria-label="${esc(newTitle)}">${SVG_ICONS.plus}</button>`
                     : ''
                 }
               </div>
@@ -332,6 +344,7 @@
 
   function normalizeWorkspaceOptions(workspaceInfos, activeSummary = null) {
     const list = Array.isArray(workspaceInfos) ? workspaceInfos : [];
+    const activeProjectId = extractSummaryProjectId(activeSummary);
     const activeUri =
       Array.isArray(activeSummary?.workspaces) && activeSummary.workspaces[0]?.workspaceFolderAbsoluteUri
         ? decodeWorkspacePath(activeSummary.workspaces[0].workspaceFolderAbsoluteUri)
@@ -343,18 +356,34 @@
       if (!uri || typeof uri !== 'string') continue;
       const fsPath = decodeWorkspacePath(uri);
       if (!fsPath) continue;
+      const rawProjectId = typeof w === 'object' && typeof w?.projectId === 'string' ? w.projectId.trim() : '';
+      const projectId = rawProjectId && rawProjectId !== 'outside-of-project' ? rawProjectId : '';
+      const projectName = typeof w === 'object' && typeof w?.projectName === 'string' ? w.projectName.trim() : '';
       const dedupeKey = fsPath.toLowerCase();
-      if (seen.has(dedupeKey)) continue;
+      const existing = seen.get(dedupeKey);
+      if (existing) {
+        if (!existing.projectId && projectId) {
+          existing.projectId = projectId;
+          if (projectName && !existing.isPlayground) existing.name = projectName;
+          if (activeProjectId && projectId === activeProjectId) existing.isCurrent = true;
+        }
+        continue;
+      }
 
       const isPlayground = fsPath.replace(/\\/g, '/').toLowerCase().includes('/.gemini/antigravity/playground/');
-      const name = isPlayground ? 'Antigravity Playground' : baseName(fsPath) || fsPath;
+      const name = isPlayground ? 'Antigravity Playground' : projectName || baseName(fsPath) || fsPath;
       const dirHint = isPlayground ? '~/.gemini/antigravity/playground' : formatWorkspaceParentHint(fsPath) || shortDirPath(uri);
+      const isCurrent = Boolean(
+        (activeProjectId && projectId && activeProjectId === projectId) ||
+          (activeUri && dedupeKey === activeUri.toLowerCase())
+      );
       seen.set(dedupeKey, {
         uri,
         fsPath,
         name,
+        projectId,
         dirHint,
-        isCurrent: Boolean(activeUri && dedupeKey === activeUri.toLowerCase()),
+        isCurrent,
         isPlayground,
       });
     }
@@ -378,10 +407,16 @@
       const labelEl = $('ws-trigger-label');
       const pathEl = $('ws-trigger-path');
       const uri = state.selectedWorkspaceUri || '';
+      const projectId = state.selectedProjectId || '';
       if (hiddenInput) hiddenInput.value = uri;
 
       const opts = getOptions();
-      const hit = uri ? opts.find((o) => o.uri === uri) : null;
+      const hit =
+        (projectId ? opts.find((o) => o.projectId === projectId) : null) ||
+        (uri ? opts.find((o) => o.uri === uri || o.fsPath.toLowerCase() === decodeWorkspacePath(uri).toLowerCase()) : null);
+      if (hit && !state.selectedProjectId && hit.projectId) {
+        state.selectedProjectId = hit.projectId;
+      }
       if (labelEl) labelEl.textContent = hit ? hit.name : 'No project';
       if (pathEl) {
         const sub = hit ? hit.dirHint : '';
@@ -404,23 +439,26 @@
         : opts;
 
       const selectedUri = state.selectedWorkspaceUri || '';
+      const selectedProjectId = state.selectedProjectId || '';
+      const isNoProjectSelected = selectedUri === '' && selectedProjectId === '';
       const defaultRow =
         !q || 'no project 无项目 不绑定工作区 unbound'.includes(q)
-          ? `<button type="button" class="ws-pick-row${selectedUri === '' ? ' active' : ''}" data-pick-ws="" role="option" aria-selected="${selectedUri === ''}">
+          ? `<button type="button" class="ws-pick-row${isNoProjectSelected ? ' active' : ''}" data-pick-ws="" data-pick-project-id="" role="option" aria-selected="${isNoProjectSelected}">
                <span class="ws-pick-ic">${SVG_ICONS.spark}</span>
                <span class="ws-pick-text">
                  <span class="ws-pick-name">No project</span>
                  <span class="ws-pick-path">${esc(t('不绑定工作区，直接开始对话'))}</span>
                </span>
-               ${selectedUri === '' ? '<span class="model-check">✓</span>' : ''}
+               ${isNoProjectSelected ? '<span class="model-check">✓</span>' : ''}
              </button>`
           : '';
 
       const rows = filtered
         .map((o) => {
-          const isSel = o.uri === selectedUri;
+          const isSel =
+            selectedProjectId && o.projectId ? o.projectId === selectedProjectId : Boolean(selectedUri && o.uri === selectedUri);
           return `
-            <button type="button" class="ws-pick-row${isSel ? ' active' : ''}" data-pick-ws="${esc(o.uri)}" role="option" aria-selected="${isSel}">
+            <button type="button" class="ws-pick-row${isSel ? ' active' : ''}" data-pick-ws="${esc(o.uri)}" data-pick-project-id="${esc(o.projectId || '')}" role="option" aria-selected="${isSel}">
               <span class="ws-pick-ic">${SVG_ICONS.folder}</span>
               <span class="ws-pick-text">
                 <span class="ws-pick-title-row">
@@ -458,28 +496,45 @@
       else open();
     }
 
-    function select(uri) {
+    function select(uri, projectId = '') {
       state.selectedWorkspaceUri = uri || '';
+      if (!uri && !projectId) {
+        state.selectedProjectId = '';
+      } else if (projectId) {
+        state.selectedProjectId = projectId;
+      } else {
+        const opts = getOptions();
+        const want = decodeWorkspacePath(uri).toLowerCase();
+        const hit = opts.find((o) => o.uri === uri || o.fsPath.toLowerCase() === want);
+        state.selectedProjectId = hit?.projectId || '';
+      }
       syncTrigger();
       close();
     }
 
-    function selectByUriOrName(uri, name) {
+    function selectByUriOrName(uri, name, projectId = '') {
       const opts = getOptions();
+      if (projectId) {
+        const byProject = opts.find((o) => o.projectId === projectId);
+        if (byProject) {
+          select(byProject.uri, byProject.projectId);
+          return;
+        }
+      }
       if (uri) {
         const want = decodeWorkspacePath(uri).toLowerCase();
         const exact = opts.find((o) => o.fsPath.toLowerCase() === want);
-        select(exact ? exact.uri : uri);
+        select(exact ? exact.uri : uri, projectId || exact?.projectId || '');
         return;
       }
       if (name) {
         const byName = opts.find((o) => o.name.toLowerCase() === String(name).toLowerCase());
         if (byName) {
-          select(byName.uri);
+          select(byName.uri, projectId || byName.projectId || '');
           return;
         }
       }
-      select('');
+      select('', '');
     }
 
     return { syncTrigger, renderPopover, open, close, toggle, select, selectByUriOrName };

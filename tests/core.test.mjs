@@ -14,6 +14,11 @@ import { AuthManager, parseCookies, parseDeviceLabel } from '../plugin/sidecars/
 import { normalizeHostLocale, readHostUiLocale } from '../plugin/sidecars/remote_hub/lib/host_locale.mjs';
 import { createConversationHandlers } from '../plugin/sidecars/remote_hub/lib/ls/conversations.mjs';
 import {
+  extractProjectWorkspaceUris,
+  findProjectForWorkspaceUri,
+  normalizeProjectRecord,
+} from '../plugin/sidecars/remote_hub/lib/ls/metadata.mjs';
+import {
   parseCommandCandidate,
   parsePsCandidates,
   seedInstanceFromEnv,
@@ -534,5 +539,187 @@ function run(argv) {
     assert.equal(readyMsg.activeSubagents?.length, 1);
     assert.equal(readyMsg.activeSubagents[0].isBrowser, true);
     assert.equal(readyMsg.activeSubagents[0].role, 'Buf Schema Proto Inspector');
+  });
+
+  await test('Project resolution disambiguates multi-folder projects and creates conversations via ConversationService with projectId', async () => {
+    const codexProject = normalizeProjectRecord({
+      id: 'proj-codex',
+      name: 'codex-romete-mobile',
+      projectResources: {
+        resources: [
+          { folderUri: 'file:///Volumes/dev/codex-romete-mobile' },
+          { gitFolder: { folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' } },
+        ],
+      },
+    });
+    const agProject = normalizeProjectRecord({
+      id: 'proj-ag',
+      name: 'antigravity-remote-mobile',
+      projectResources: {
+        resources: [{ folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' }],
+      },
+    });
+    const multiProject = normalizeProjectRecord({
+      id: 'proj-hongguo',
+      name: 'hongguo-desktop',
+      projectResources: {
+        resources: [
+          { gitFolder: { folderUri: 'file:///Volumes/dev/hongguo-desktop' } },
+          { gitFolder: { folderUri: 'file:///Volumes/dev/hongguo-drama' } },
+        ],
+      },
+    });
+    assert.equal(normalizeProjectRecord({ id: 'outside-of-project', name: 'Outside of Project' }), null);
+    assert.equal(
+      normalizeProjectRecord({ id: 'proj-sidecar', name: 'lan-remote/remote_hub', sidecar: { sidecarId: 'lan-remote/remote_hub' } }),
+      null
+    );
+    assert.deepEqual(extractProjectWorkspaceUris({
+      projectResources: {
+        resources: [
+          { folderUri: 'file:///Volumes/dev/codex-romete-mobile' },
+          { gitFolder: { folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' } },
+        ],
+      },
+    }), ['file:///Volumes/dev/codex-romete-mobile', 'file:///Volumes/dev/antigravity-remote-mobile']);
+
+    const projects = [codexProject, agProject, multiProject];
+    // Primary match beats secondary gitFolder match
+    assert.equal(findProjectForWorkspaceUri(projects, 'file:///Volumes/dev/codex-romete-mobile')?.id, 'proj-codex');
+    assert.equal(findProjectForWorkspaceUri(projects, 'file:///Volumes/dev/antigravity-remote-mobile')?.id, 'proj-ag');
+    // Secondary-only URI still resolves when unique
+    assert.equal(findProjectForWorkspaceUri(projects, 'file:///Volumes/dev/hongguo-drama')?.id, 'proj-hongguo');
+    assert.equal(findProjectForWorkspaceUri(projects, 'file:///Volumes/dev/unknown-dir'), null);
+
+    const lsCalls = [];
+    const csCalls = [];
+    const fakeInst = { pid: 1001, httpsPort: 50001, csrfToken: 't', isHub: true, source: 'env' };
+    const rpcProjects = [
+      {
+        id: 'proj-codex',
+        name: 'codex-romete-mobile',
+        projectResources: {
+          resources: [
+            { folderUri: 'file:///Volumes/dev/codex-romete-mobile' },
+            { gitFolder: { folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' } },
+          ],
+        },
+      },
+      {
+        id: 'proj-ag',
+        name: 'antigravity-remote-mobile',
+        projectResources: {
+          resources: [{ folderUri: 'file:///Volumes/dev/antigravity-remote-mobile' }],
+        },
+      },
+      {
+        id: 'proj-sidecar',
+        name: 'lan-remote/remote_hub',
+        sidecar: { sidecarId: 'lan-remote/remote_hub' },
+      },
+      { id: 'outside-of-project', name: 'Outside of Project' },
+    ];
+
+    const mockRouter = {
+      discovery: { getInstances: async () => [fakeInst] },
+      conversationAffinity: new Map(),
+      conversationInstanceAffinity: new Map(),
+      rpc: {
+        call: async (method, body) => {
+          lsCalls.push({ method, body });
+          if (method === 'GetWorkspaceInfos') return { homeDirPath: '/Users/demo', workspaceInfos: [] };
+          if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: {} };
+          if (method === 'StartCascade') return { cascadeId: 'fallback-cascade-1' };
+          if (method === 'UpdateConversationAnnotations') return {};
+          return {};
+        },
+        callConversationService: async (method, body) => {
+          csCalls.push({ method, body });
+          return { conversation: { id: 'cs-rpc-conv', metadata: { projectId: body.projectId || 'outside-of-project' } } };
+        },
+      },
+      rpcAny: async (method) => {
+        if (method === 'ListProjects') return { projectIds: rpcProjects.map((p) => p.id) };
+        if (method === 'ReadProjects') return { projects: rpcProjects };
+        return {};
+      },
+    };
+
+    let nextId = 1;
+    const mockBridge = {
+      hasConversationServiceConfig: () => true,
+      callConversationService: async (method, body) => {
+        csCalls.push({ via: 'bridge', method, body });
+        if (method === 'CreateConversation' && body.model === 'invalid-model') {
+          return { ok: false, status: 400, error: 'invalid model' };
+        }
+        return {
+          ok: true,
+          data: {
+            conversation: {
+              id: `cs-conv-${nextId++}`,
+              metadata: { projectId: body.projectId || 'outside-of-project' },
+            },
+          },
+        };
+      },
+    };
+
+    const handlers = createConversationHandlers({
+      router: mockRouter,
+      bridge: mockBridge,
+      homeDir: tmpdir(),
+      logger: { warn() {}, debug() {} },
+      signals: new EventEmitter(),
+      messageTracker: { annotateSteps: (_id, _off, s) => s },
+    });
+
+    // 1. listWorkspaces exposes user projects with projectId & skips sidecar/outside-of-project
+    const wsRes = await handlers.listWorkspaces();
+    assert.equal(wsRes.workspaceInfos.length, 2);
+    assert.equal(wsRes.workspaceInfos.find((w) => w.projectId === 'proj-codex')?.projectName, 'codex-romete-mobile');
+    assert.equal(wsRes.workspaceInfos.find((w) => w.projectId === 'proj-ag')?.projectName, 'antigravity-remote-mobile');
+
+    // 2. Creating with workspaceFolderAbsoluteUri alone resolves projectId and uses ConversationService/CreateConversation
+    const createdCodex = await handlers.createConversation({
+      workspaceFolderAbsoluteUri: 'file:///Volumes/dev/codex-romete-mobile',
+      model: 'MODEL_PLACEHOLDER_M532',
+      permissionMode: 'auto',
+    });
+    assert.equal(createdCodex.status, 201);
+    assert.equal(createdCodex.data.cascadeId, 'cs-conv-1');
+    assert.equal(createdCodex.data.projectId, 'proj-codex');
+    assert.deepEqual(csCalls.at(-1).body, { projectId: 'proj-codex', model: 'MODEL_PLACEHOLDER_M532' });
+    assert.equal(lsCalls.some((c) => c.method === 'StartCascade'), false);
+    assert.equal(
+      lsCalls.filter((c) => c.method === 'UpdateConversationAnnotations').at(-1)?.body?.cascadeId,
+      'cs-conv-1'
+    );
+
+    // 3. Invalid model retries CreateConversation without model
+    const createdRetry = await handlers.createConversation({
+      projectId: 'proj-ag',
+      model: 'invalid-model',
+    });
+    assert.equal(createdRetry.data.cascadeId, 'cs-conv-2');
+    assert.equal(createdRetry.data.projectId, 'proj-ag');
+    assert.deepEqual(csCalls.at(-2).body, { projectId: 'proj-ag', model: 'invalid-model' });
+    assert.deepEqual(csCalls.at(-1).body, { projectId: 'proj-ag' });
+
+    // 4. Explicit noProject uses ConversationService/CreateConversation without projectId
+    const createdNoProj = await handlers.createConversation({ noProject: true });
+    assert.equal(createdNoProj.data.cascadeId, 'cs-conv-3');
+    assert.equal(createdNoProj.data.projectId, undefined);
+    assert.deepEqual(csCalls.at(-1).body, {});
+
+    // 5. Unregistered folder URI falls back to StartCascade
+    const createdUnregistered = await handlers.createConversation({
+      workspaceFolderAbsoluteUri: 'file:///Volumes/dev/unregistered-folder',
+    });
+    assert.equal(createdUnregistered.data.cascadeId, 'fallback-cascade-1');
+    assert.equal(
+      lsCalls.filter((c) => c.method === 'StartCascade').at(-1)?.body?.workspaceFolderAbsoluteUri,
+      'file:///Volumes/dev/unregistered-folder'
+    );
   });
 }

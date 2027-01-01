@@ -11,6 +11,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 
 export const SERVICE_PREFIX = 'exa.language_server_pb.LanguageServerService';
+export const CONVERSATION_SERVICE_PREFIX = 'product.v1.ConversationService';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 const transportHints = new Map();
@@ -68,8 +69,18 @@ export class RPCClient {
     this.discovery = discovery;
   }
 
-  /** Call a Connect RPC method. Tries the last successful transport first. */
+  /** Call a Connect RPC method on LanguageServerService. Tries the last successful transport first. */
   async call(method, body = {}, instance) {
+    return this.callService(SERVICE_PREFIX, method, body, instance);
+  }
+
+  /** Call a Connect RPC method on official `product.v1.ConversationService`. */
+  async callConversationService(method, body = {}, instance) {
+    return this.callService(CONVERSATION_SERVICE_PREFIX, method, body, instance);
+  }
+
+  /** Call a Connect RPC method on an explicit service prefix. */
+  async callService(servicePrefix, method, body = {}, instance) {
     const ls = instance ?? (await this.discovery.getInstance());
     if (!ls) {
       throw new RPCError('No Language Server instance found', 'unavailable');
@@ -77,7 +88,9 @@ export class RPCClient {
 
     try {
       const { value } = await this.withTransportFallback(ls, (protocol) =>
-        protocol === 'https' ? this.post(ls, method, body, true) : this.post(ls, method, body, false)
+        protocol === 'https'
+          ? this.post(ls, method, body, true, servicePrefix)
+          : this.post(ls, method, body, false, servicePrefix)
       );
 
       if (value.statusCode < 200 || value.statusCode >= 300) {
@@ -146,11 +159,12 @@ export class RPCClient {
     throw new TransportFailure(lastError, attempted);
   }
 
-  post(ls, method, body, useTls) {
+  post(ls, method, body, useTls, servicePrefix = SERVICE_PREFIX) {
     return new Promise((resolve, reject) => {
       const payload = JSON.stringify(body);
       const headers = {
         'Content-Type': 'application/json',
+        ...(servicePrefix !== SERVICE_PREFIX ? { 'Connect-Protocol-Version': '1' } : {}),
         'x-codeium-csrf-token': ls.csrfToken,
         'x-antigravity-csrf-token': ls.csrfToken,
         'Content-Length': Buffer.byteLength(payload),
@@ -158,7 +172,7 @@ export class RPCClient {
       const opts = {
         hostname: '127.0.0.1',
         port: ls.httpsPort,
-        path: `/${SERVICE_PREFIX}/${method}`,
+        path: `/${servicePrefix}/${method}`,
         method: 'POST',
         headers,
         ...(useTls ? { rejectUnauthorized: false } : {}),
