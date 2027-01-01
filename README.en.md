@@ -19,15 +19,39 @@ A pure-LAN mobile remote-control extension built for the **Antigravity desktop a
 
 ## Installation and Usage
 
-1. Install the plugin into the global directory `~/.gemini/config/plugins/lan-remote/`:
-   ```bash
-   bash install.sh
-   ```
-2. In the Antigravity desktop app, go to **Plugins → Installed**, find **LAN Remote** (restart the desktop app once if the list has not refreshed), and enable the plugin.
-3. In any session's right-side aux pane, click **`+`** to open the **LAN Remote** pane, then click "Test Connectivity" to confirm the Language Server has been discovered.
-4. Connect your phone to the same Wi-Fi and scan the QR code (or enter the 6-character fallback pairing code) to open the real-time remote control page directly.
+### Option 1: One-Click Install via Antigravity (Recommended)
+
+Copy the prompt below and send it directly to the **Antigravity desktop app** to install automatically:
+
+```text
+Please install the Antigravity LAN Remote plugin for me: download the latest lan-remote-*.zip from https://github.com/xiaoyou-mete/antigravity-remote-mobile Releases to a temporary directory, extract it, and run install.sh (macOS/Linux) or install.ps1 (Windows) inside to install it. Also check that Node.js >= 18 is installed, clean up the temporary files when done, and tell me how to enable it.
+```
+
+### Option 2: Manual Installation
+
+1. **Get the plugin files (choose one)**:
+   - **Download the Release zip (recommended)**: download the latest `lan-remote-*.zip` from [GitHub Releases](https://github.com/xiaoyou-mete/antigravity-remote-mobile/releases/latest) and extract it (contains `plugin/`, `install.sh`, `install.ps1`, `INSTALL.md`, etc.).
+   - **Or clone the source repository**:
+     ```bash
+     git clone https://github.com/xiaoyou-mete/antigravity-remote-mobile.git
+     cd antigravity-remote-mobile
+     ```
+2. **Install into the global plugins directory**:
+   - **macOS / Linux**: inside the extracted directory (or repo root), run:
+     ```bash
+     bash install.sh
+     ```
+     The plugin will be copied into `~/.gemini/config/plugins/lan-remote/`.
+   - **Windows**: open PowerShell inside the extracted directory (or repo root) and run:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     ```
+     The plugin will be copied into `%USERPROFILE%\.gemini\config\plugins\lan-remote\`.
+3. In the Antigravity desktop app, go to **Plugins → Installed**, find **LAN Remote** (restart the desktop app once if the list has not refreshed), and enable the plugin.
+4. In any session's right-side aux pane, click **`+`** to open the **LAN Remote** pane, then click "Test Connectivity" to confirm the Language Server has been discovered.
+5. Connect your phone to the same Wi-Fi and scan the QR code (or enter the 6-character fallback pairing code) to open the real-time remote control page directly.
    - The plugin discovers the Language Server from the host-provided `ANTIGRAVITY_LS_ADDRESS` or `~/.gemini/antigravity*/daemon/`; keep the desktop app running.
-5. For local standalone preview and testing (without Antigravity):
+6. For local standalone preview and testing (without Antigravity; requires the cloned source repository):
    ```bash
    npm test
    npm run dev

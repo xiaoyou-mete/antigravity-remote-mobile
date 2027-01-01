@@ -28,13 +28,15 @@ bash install.sh
 
 ### Windows
 
-将解压目录中的 **`plugin` 文件夹里面的内容**（应包含 `plugin.json`、`assets/`、`sidecars/`）复制到：
+在解压后的目录中打开 PowerShell，运行：
 
-```text
-%USERPROFILE%\.gemini\config\plugins\lan-remote\
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-> 可以在资源管理器地址栏直接粘贴上面的路径回车打开；如果 `lan-remote` 目录不存在，新建一个即可。
+脚本会把插件复制到 `%USERPROFILE%\.gemini\config\plugins\lan-remote\`。
+
+> 如你使用的是未包含 `install.ps1` 的旧版压缩包，可将解压目录中 **`plugin` 文件夹里面的内容**（应包含 `plugin.json`、`assets/`、`sidecars/`）手动复制到 `%USERPROFILE%\.gemini\config\plugins\lan-remote\`。
 
 ---
 

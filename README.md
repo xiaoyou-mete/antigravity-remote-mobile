@@ -19,15 +19,39 @@
 
 ## 安装与使用
 
-1. 安装插件到全局目录 `~/.gemini/config/plugins/lan-remote/`：
-   ```bash
-   bash install.sh
-   ```
-2. 在 Antigravity 桌面 App 中进入 **Plugins（插件） → Installed（已安装）** 找到 **LAN Remote**（如列表尚未刷新可重启一次桌面 App），开启插件。
-3. 在任意会话右侧辅助栏点击 **`+`** 打开 **LAN Remote** 面板，点击「测试连通」确认已发现 Language Server。
-4. 手机连接同一 Wi-Fi 后扫码（或输入 6 位备用配对码）即可直连进入实时远控页面。
+### 方式一：反重力一键安装（推荐）
+
+复制下面这段提示词，直接发送给 **Antigravity 桌面 App** 即可自动完成安装：
+
+```text
+请帮我安装 Antigravity LAN Remote 插件：从 https://github.com/xiaoyou-mete/antigravity-remote-mobile 最新 Release 下载 lan-remote-*.zip 到临时目录并解压，按当前系统运行里面的 install.sh（macOS/Linux）或 install.ps1（Windows）完成安装，确认本地已安装 Node.js >= 18，最后清理临时文件并告诉我如何启用。
+```
+
+### 方式二：手动安装
+
+1. **获取插件文件（二选一）**：
+   - **下载 Release 压缩包（推荐）**：前往 [GitHub Releases](https://github.com/xiaoyou-mete/antigravity-remote-mobile/releases/latest) 下载最新的 `lan-remote-*.zip` 并解压（内含 `plugin/`、`install.sh`、`install.ps1`、`INSTALL.md` 等）。
+   - **或克隆源码仓库**：
+     ```bash
+     git clone https://github.com/xiaoyou-mete/antigravity-remote-mobile.git
+     cd antigravity-remote-mobile
+     ```
+2. **安装到全局插件目录**：
+   - **macOS / Linux**：进入解压后的目录（或仓库根目录），运行：
+     ```bash
+     bash install.sh
+     ```
+     插件会被复制到 `~/.gemini/config/plugins/lan-remote/`。
+   - **Windows**：在解压后的目录（或仓库根目录）打开 PowerShell，运行：
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     ```
+     插件会被复制到 `%USERPROFILE%\.gemini\config\plugins\lan-remote\`。
+3. 在 Antigravity 桌面 App 中进入 **Plugins（插件） → Installed（已安装）** 找到 **LAN Remote**（如列表尚未刷新可重启一次桌面 App），开启插件。
+4. 在任意会话右侧辅助栏点击 **`+`** 打开 **LAN Remote** 面板，点击「测试连通」确认已发现 Language Server。
+5. 手机连接同一 Wi-Fi 后扫码（或输入 6 位备用配对码）即可直连进入实时远控页面。
    - 插件会从宿主提供的 `ANTIGRAVITY_LS_ADDRESS` 或 `~/.gemini/antigravity*/daemon/` 发现 Language Server，请保持桌面 App 处于运行状态。
-5. 如需本地独立预览与测试（脱离 Antigravity 运行）：
+6. 如需本地独立预览与测试（脱离 Antigravity 运行，需使用上面克隆的源码仓库）：
    ```bash
    npm test
    npm run dev

@@ -76,7 +76,7 @@ jobs:
             --exclude '*.tmp' \
             plugin/ "$STAGE_DIR/plugin/"
 
-          cp install.sh INSTALL.md README.md README.en.md "$STAGE_DIR/"
+          cp install.sh install.ps1 INSTALL.md README.md README.en.md "$STAGE_DIR/"
           chmod +x "$STAGE_DIR/install.sh"
 
           (cd "$STAGE_DIR" && zip -qr "../../${OUT_DIR}/${{ steps.meta.outputs.zip_name }}" .)
